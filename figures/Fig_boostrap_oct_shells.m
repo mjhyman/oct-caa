@@ -24,8 +24,8 @@ clearvars -except caa swp_struct swp_op
 clc; close all;
 
 %% Settings
-cfg.beta_root    = '/projectnb/npbssmic/ns/CAA/beta_stats';
-cfg.base_name    = 'parenchyma_shells_2026-10-07_pct';
+cfg.beta_root    = '/projectnb/npbssmic/ns/CAA/parenchyma_shells/2026-12-02_213007/bootstrap';
+cfg.base_name    = 'parenchyma_shells_raw_2026-12-02_213007';
 cfg.method       = 'bootstrap';        % results of bootstrap_shells.R
 cfg.analysis_tag = 'B5000';            % B<number of resamples>
 cfg.scale        = 'raw';

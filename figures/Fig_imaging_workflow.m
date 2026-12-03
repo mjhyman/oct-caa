@@ -42,7 +42,7 @@ addpath(parentDir);
 res = [20,20,20]; % resolution in microns
 
 %%% Directories on SCC w/ Matlab struct
-ddir = '/projectnb/npbssmic/ns/CAA/figures/fig2_image_processing_flowchart/';
+ddir = '/projectnb/npbssmic/ns/CAA/figures/image_processing_flowchart/';
 
 %% Load the TIFs for each figure
 % Grayscale of the first zoomed inset

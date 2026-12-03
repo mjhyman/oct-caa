@@ -16,9 +16,15 @@
 # Intervals reflect sampling of objects within the measured subjects only;
 # they do not include variation between subjects (n = 1-2 per stage).
 #
-# Output uses the same folder and file names as the brms scripts, under
-# .../<base_name>/bootstrap/B<B>/, so plot_fig3_shells.m, plot_histo_shells.m
-# and plot_joint_epvs_vessel.m can plot it with cfg.method = 'bootstrap'.
+# OCT: the raw values (mus, ret) and the percentage values (mus_pct, ret_pct)
+# come from two separate CSVs. Point raw_csv and pct_csv at them below. Each
+# scale is read from its own file and written under that file's name:
+#   <output_filepath>/<pct CSV name>/bootstrap/B<B>/pct/...
+#   <output_filepath>/<raw CSV name>/bootstrap/B<B>/raw/...
+#
+# Output uses the same folder and file names as the brms scripts, so
+# plot_fig3_shells.m, plot_histo_shells.m and plot_joint_epvs_vessel.m can
+# plot it with cfg.method = 'bootstrap'.
 ###############################################################################
 
 suppressPackageStartupMessages(library(tidyverse))
@@ -37,21 +43,30 @@ regions          <- c("front", "occip")
 save_draws       <- FALSE         # bootstrap draws (rows = resamples, cols = distances)
 
 if (dataset == "oct") {
-  common_dir      <- "/projectnb/npbssmic/ns/CAA"
-  input_filename  <- "parenchyma_shells_2026-10-07_raw.csv"
-  output_filepath <- "/projectnb/npbssmic/ns/CAA/beta_stats"
-  scales          <- c("raw")                     # "raw" and/or "pct"
+  # Full paths to the two CSVs. Only the files for the scales listed in
+  # `scales` are read, so a path you don't need can be left as is.
+  pct_csv         <- "/projectnb/npbssmic/ns/CAA/parenchyma_shells/2026-12-02_213007/parenchyma_shells_pct_2026-12-02_213007.csv"
+  raw_csv         <- "/projectnb/npbssmic/ns/CAA/parenchyma_shells/2026-12-02_213007/parenchyma_shells_raw_2026-12-02_213007.csv"
+  output_filepath <- "/projectnb/npbssmic/ns/CAA/parenchyma_shells/2026-12-02_213007/bootstrap"
+  scales          <- c("pct", "raw")              # "raw" and/or "pct"
   props           <- c("scattering", "retardance")
   apply_bounds    <- TRUE                         # mus_ok / ret_ok flags
+  scale_files     <- c(pct = pct_csv, raw = raw_csv)[scales]
 } else if (dataset == "histo") {
-  common_dir      <- "/projectnb/npbssmic/ns/CAA/histology"
-  input_filename  <- "histo_shells_2026-10-08.csv"
+  histo_csv       <- "/projectnb/npbssmic/ns/CAA/histology/histo_shells_2026-10-08.csv"
   output_filepath <- "/projectnb/npbssmic/ns/CAA/histology/beta_stats"
   scales          <- c("z")                       # "z", "hmatch" and/or "raw"
   props           <- c("LHE", "CD68", "GFAP")     # stains
+  scale_files     <- setNames(rep(histo_csv, length(scales)), scales)
 } else {
   stop("dataset must be 'oct' or 'histo'")
 }
+
+if (any(is.na(scale_files))) stop("Unknown scale(s) in `scales`: ", paste(scales[is.na(scale_files)], collapse = ", "))
+missing_files <- scale_files[!file.exists(scale_files)]
+if (length(missing_files) > 0)
+  stop("CSV not found for scale(s) ", paste(names(missing_files), collapse = ", "), ":\n  ",
+       paste(missing_files, collapse = "\n  "))
 
 
 ######## Helpers #############################################################
@@ -62,6 +77,37 @@ normalize_region <- function(r) {
 }
 as_flag <- function(x) as.character(x) %in% c("TRUE", "true", "1")
 sub_dir <- function(...) { d <- file.path(...); dir.create(d, recursive = TRUE, showWarnings = FALSE); d }
+
+# Read one OCT CSV and return the long table for one scale ("raw" or "pct").
+read_oct <- function(path, scl) {
+  cols <- switch(scl,
+                 raw = c(scattering = "mus",     retardance = "ret"),
+                 pct = c(scattering = "mus_pct", retardance = "ret_pct"))
+  csv  <- read_csv(path, show_col_types = FALSE)
+  miss <- setdiff(cols, names(csv))
+  if (length(miss) > 0)
+    stop("The ", scl, " CSV is missing column(s) ", paste(miss, collapse = ", "), ": ", path)
+  for (f in c("mus_ok", "ret_ok")) if (!f %in% names(csv)) {
+    if (apply_bounds) message("  '", f, "' not in the ", scl, " CSV; no bound applied for it.")
+    csv[[f]] <- TRUE
+  }
+  out <- csv[as_flag(csv$enough_voxels), ] %>%
+    transmute(subjectID = as.character(subject),
+              Stage     = factor(severity, levels = stage_levels),
+              Region    = normalize_region(region),
+              class     = as.character(class),
+              object_id = as.character(object_id),
+              distance  = .data[[distance_col]],
+              mus_ok = as_flag(mus_ok), ret_ok = as_flag(ret_ok),
+              scattering = .data[[cols[["scattering"]]]],
+              retardance = .data[[cols[["retardance"]]]]) %>%
+    pivot_longer(c(scattering, retardance), names_to = "prop", values_to = "value") %>%
+    mutate(scale = scl, .before = prop)
+  if (apply_bounds) {
+    out <- out %>% filter(!(prop == "scattering" & !mus_ok), !(prop == "retardance" & !ret_ok))
+  }
+  out %>% select(-mus_ok, -ret_ok)
+}
 
 # Bootstrap the per-distance mean over one subject's objects of one class.
 # Objects are resampled with replacement as whole rows (all their shells).
@@ -125,32 +171,17 @@ write_draws <- function(x, path) {
 
 
 ######## Import ##############################################################
-input_file   <- file.path(common_dir, input_filename)
-base_name    <- tools::file_path_sans_ext(input_filename)
 analysis_tag <- paste0("B", B)
-root_dir     <- sub_dir(output_filepath, base_name, "bootstrap", analysis_tag)
-message("DATASET: ", dataset, "\nINPUT:   ", input_file, "\nOUTPUT:  ", root_dir)
-
-csv <- read_csv(input_file, show_col_types = FALSE)
+root_dirs <- map_chr(scale_files, ~ file.path(output_filepath,
+                                              tools::file_path_sans_ext(basename(.x)),
+                                              "bootstrap", analysis_tag))
+message("DATASET: ", dataset)
+for (scl in scales) message("  ", scl, ": ", scale_files[[scl]], "\n    -> ", root_dirs[[scl]])
 
 if (dataset == "oct") {
-  long <- csv[as_flag(csv$enough_voxels), ] %>%
-    transmute(subjectID = as.character(subject),
-              Stage     = factor(severity, levels = stage_levels),
-              Region    = normalize_region(region),
-              class     = as.character(class),
-              object_id = as.character(object_id),
-              distance  = .data[[distance_col]],
-              mus_ok = as_flag(mus_ok), ret_ok = as_flag(ret_ok),
-              scattering_raw = mus, scattering_pct = mus_pct,
-              retardance_raw = ret, retardance_pct = ret_pct) %>%
-    pivot_longer(c(scattering_raw, scattering_pct, retardance_raw, retardance_pct),
-                 names_to = c("prop", "scale"), names_sep = "_", values_to = "value")
-  if (apply_bounds) {
-    long <- long %>% filter(!(prop == "scattering" & !mus_ok), !(prop == "retardance" & !ret_ok))
-  }
-  long <- long %>% select(-mus_ok, -ret_ok)
+  long <- map2_dfr(scale_files, names(scale_files), read_oct)
 } else {
+  csv  <- read_csv(histo_csv, show_col_types = FALSE)
   long <- csv[as_flag(csv$enough_pixels), ] %>%
     transmute(subjectID = as.character(subject),
               Stage     = factor(severity, levels = stage_levels),
@@ -168,33 +199,43 @@ long <- long %>%
          scale %in% scales, prop %in% props, is.finite(value))
 dist_levels <- sort(unique(long$distance))
 
-counts <- long %>% distinct(scale, prop, Region, Stage, subjectID, class, object_id) %>%
-  count(scale, prop, Region, Stage, subjectID, class, name = "objects")
-print(counts, n = Inf)
-write_csv(counts, file.path(root_dir, "objects_per_subject.csv"))
-
-writeLines(c("# Hierarchical bootstrap summaries",
-             paste("Generated:", format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
-             paste("Dataset:", dataset), paste("Input:", input_file),
-             paste("Scales:", paste(scales, collapse = ", ")),
-             paste("Properties/stains:", paste(props, collapse = ", ")),
-             paste("Bootstrap resamples:", B, "| seed:", boot_seed, "| interval:", ci_prob),
-             paste("Distance label:", distance_col, "| low-support flag: <", min_objects_flag, "objects"),
-             if (dataset == "oct") paste("Raw-value bounds applied:", apply_bounds) else "",
-             "",
-             "Subject curve  = mean over the subject's objects at each distance;",
-             "                 interval from resampling objects within the subject.",
-             "Group curve    = equal-weight average of subject curves in a stage.",
-             "Differences    = computed draw by draw (EPVS - vessel, stage - control,",
-             "                 change in EPVS - vessel).",
-             "Intervals do NOT include between-subject variation.",
-             "File names mirror the brms outputs ('model_diff' = bootstrap difference).",
-             "", "## Session", capture.output(sessionInfo())),
-           file.path(root_dir, "method_info.txt"))
+# Object counts and method notes, one set per output folder
+for (scl in scales) {
+  root_dir <- sub_dir(root_dirs[[scl]])
+  counts <- long %>% filter(scale == scl) %>%
+    distinct(scale, prop, Region, Stage, subjectID, class, object_id) %>%
+    count(scale, prop, Region, Stage, subjectID, class, name = "objects")
+  print(counts, n = Inf)
+  write_csv(counts, file.path(root_dir, "objects_per_subject.csv"))
+  
+  writeLines(c("# Hierarchical bootstrap summaries",
+               paste("Generated:", format(Sys.time(), "%Y-%m-%d %H:%M:%S")),
+               paste("Dataset:", dataset), paste("Scale:", scl),
+               paste("Input:", scale_files[[scl]]),
+               if (length(unique(scale_files)) > 1)
+                 paste("Other inputs in this run:",
+                       paste(paste0(names(scale_files), " = ", scale_files)[names(scale_files) != scl],
+                             collapse = "; ")) else "",
+               paste("Properties/stains:", paste(props, collapse = ", ")),
+               paste("Bootstrap resamples:", B, "| seed:", boot_seed, "| interval:", ci_prob),
+               paste("Distance label:", distance_col, "| low-support flag: <", min_objects_flag, "objects"),
+               if (dataset == "oct") paste("Bounds (mus_ok / ret_ok) applied:", apply_bounds) else "",
+               "",
+               "Subject curve  = mean over the subject's objects at each distance;",
+               "                 interval from resampling objects within the subject.",
+               "Group curve    = equal-weight average of subject curves in a stage.",
+               "Differences    = computed draw by draw (EPVS - vessel, stage - control,",
+               "                 change in EPVS - vessel).",
+               "Intervals do NOT include between-subject variation.",
+               "File names mirror the brms outputs ('model_diff' = bootstrap difference).",
+               "", "## Session", capture.output(sessionInfo())),
+             file.path(root_dir, "method_info.txt"))
+}
 
 
 ######## Main loop ###########################################################
 for (scl in scales) {
+  root_dir <- root_dirs[[scl]]
   for (prp in props) {
     for (rgn in regions) {
       d_all <- long %>% filter(scale == scl, prop == prp, Region == rgn)
@@ -203,9 +244,9 @@ for (scl in scales) {
       message("\n===== ", tag, " =====")
       set.seed(boot_seed)
       reg_dir <- file.path(root_dir, scl, prp, rgn)
-
+      
       subj_tbl <- d_all %>% distinct(subjectID, Stage) %>% arrange(Stage, subjectID)
-
+      
       ## Subject-level bootstraps ---------------------------------------------
       sb <- list()
       for (s in subj_tbl$subjectID) {
@@ -215,7 +256,7 @@ for (scl in scales) {
           if (nrow(ds) > 0) sb[[s]][[cl]] <- boot_curve(ds)
         }
       }
-
+      
       subj_fit <- list(); subj_ev <- list()
       for (i in seq_len(nrow(subj_tbl))) {
         s <- subj_tbl$subjectID[i]; stg <- as.character(subj_tbl$Stage[i])
@@ -231,7 +272,7 @@ for (scl in scales) {
       sst  <- file.path(sdir, paste(scl, prp, rgn, "all_subjects", sep = "_"))
       write_csv(bind_rows(subj_fit), paste0(sst, "_fitted.csv"))
       if (length(subj_ev) > 0) write_csv(bind_rows(subj_ev), paste0(sst, "_EPVS_minus_vessel.csv"))
-
+      
       ## Group level: equal-weight average of subjects -------------------------
       grp <- list(); grp_ev <- list()
       for (stg in stage_levels) {
@@ -244,10 +285,10 @@ for (scl in scales) {
         }
         grp_ev[[stg]] <- diff_curves(grp[[stg]][["EPVS"]], grp[[stg]][["vessel"]])
       }
-
+      
       fit_tbl <- imap_dfr(grp, function(g, stg)
         imap_dfr(g, ~ summ(.x) %>% mutate(stage = stg, class = .y, .before = 1)))
-
+      
       diff_tbl <- list(); did_tbl <- list()
       ddir <- sub_dir(reg_dir, "group", "joint", "draws")
       dst  <- file.path(ddir, paste(scl, prp, rgn, "joint", sep = "_"))
@@ -274,7 +315,7 @@ for (scl in scales) {
       diff_df <- bind_rows(diff_tbl)
       ev_df   <- imap_dfr(compact(grp_ev), ~ summ(.x) %>% mutate(stage = .y, .before = 1))
       did_df  <- bind_rows(did_tbl)
-
+      
       ## Write in the brms folder layout ---------------------------------------
       for (src in c("epvs", "vessel", "joint")) {
         cls  <- switch(src, epvs = "EPVS", vessel = "vessel", joint = c("EPVS", "vessel"))
@@ -292,4 +333,4 @@ for (scl in scales) {
     }
   }
 }
-message("\nAll done: ", root_dir)
+message("\nAll done:\n  ", paste(unique(root_dirs), collapse = "\n  "))

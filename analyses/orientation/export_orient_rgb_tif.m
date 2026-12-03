@@ -20,8 +20,18 @@
 %   <sub>_<reg>_colorwheel.png                hue key for that volume (already rotated to match);
 %                                             '_vessel_only' suffix if the orient_rgb hue fit failed
 %
-% Note: rot90 (ROTATE_UPRIGHT) rotates the image but not the colour code; the exported
-% colour wheels are rotated with their stacks, so each wheel is read directly on its image.
+% Colour code (COMMON_WHEEL):
+%   true  : fibers are recoloured from D.orient (not orient_rgb) and vessels use the same mapping,
+%           with hue set by the direction ON THE UPRIGHT IMAGE (after rot90). Every stack of every
+%           volume shares one wheel, colorwheel_common.png: vertical (toward the top / gyral crown) =
+%           red, horizontal = cyan. Brightness is taken from orient_rgb (FIBER_VALUE = 'orient_rgb')
+%           so any retardance weighting in orient_rgb is kept.
+%   false : orient_rgb is exported as stored and only rotated; the colour code then differs between
+%           volumes, so each volume gets its own (rotated) wheel and hue fit, as before.
+
+clearvars -except caa*
+close all
+clc
 
 %% ---------------- Config ----------------
 VOX_UM        = 20;                 % isotropic voxel size (um)
@@ -35,7 +45,9 @@ OUTLINE_PX    = 1;                  % outline thickness (px), grown into GM only
 ROTATE_UPRIGHT = true;              % apply per-volume rotation so top = superior
 COMPRESSION   = Tiff.Compression.LZW;
 
-SUBJECTS = {'CAA6','CAA17','CAA22','CAA25','CAA26'};   % e.g. {'CAA26'} to test on one subject
+% Import controls
+SUBJECTS = {'CAA6','CAA26'};   % e.g. {'CAA26'} to test on one subject
+% SUBJECTS = {'CAA6','CAA17','CAA22','CAA25','CAA26'};
 
 WRITE_ORIENT  = true;               % fiber orientation stack (original output)
 WRITE_VESSEL  = true;               % vessel-axis orientation stack
@@ -44,8 +56,10 @@ WRITE_OVERLAY = true;               % orient_rgb with vessels painted in vessel-
 % Convention of D.orient (must match compare_orient_vessel_*.m)
 ORIENT_UNITS     = 'deg';           % 'deg' | 'rad'
 ORIENT_ZERO_AXIS = 'dim2';
-ORIENT_CCW       = true;
-CALIBRATE_HUE    = true;            % fit hue = f(orient) from orient_rgb so colours match
+ORIENT_CCW       = false;   % verified 2026-11-19: CAA26 occipital fibers along thin gyral blades fit a mirror (CW), not CCW
+COMMON_WHEEL     = true;            % one wheel for all volumes (fibers recoloured from D.orient)
+FIBER_VALUE      = 'flat';    % COMMON_WHEEL brightness: 'orient_rgb' (its max channel) | 'flat'
+CALIBRATE_HUE    = true;            % COMMON_WHEEL = false only: fit hue = f(orient) from orient_rgb
 CAL_N            = 2e5;             % WM voxels sampled for the fit
 CAL_MIN_R        = 0.9;             % below this the fit is rejected (non-HSV colormap)
 
@@ -64,7 +78,7 @@ WHEEL_PX      = 512;                % image size (px)
 WHEEL_INNER   = 0.35;               % inner radius as fraction of outer (0 = full disk)
 
 ROOT     = '/projectnb/npbssmic/ns/CAA/';
-OUT_ROOT = fullfile(ROOT, 'figures/orientation/');
+OUT_ROOT = fullfile(ROOT, 'figures/orientation/orientation_check');
 
 %% ---------------- Load: use workspace caa if present; load only missing subjects ----------------
 MAT_PATH = struct('caa6',  'caa6/caa6.mat', ...
@@ -93,6 +107,12 @@ out_dir = fullfile(OUT_ROOT, datestr(now, 'yyyymmdd_HHMMSS'));
 if ~exist(out_dir, 'dir'), mkdir(out_dir); end
 
 bar_len_px = round(BAR_UM / VOX_UM);
+if COMMON_WHEEL && WRITE_WHEEL
+    fw = fullfile(out_dir, 'colorwheel_common.png');
+    write_colorwheel(fw, common_hue_map(0, ORIENT_ZERO_AXIS, ORIENT_CCW), ORIENT_ZERO_AXIS, ORIENT_CCW, 0, ...
+        WHEEL_PX, WHEEL_INNER);
+    fprintf('Common wheel (all stacks, upright): %s\n', fw);
+end
 fin = @(img, k) finish_slice(img, k, bar_len_px, BAR_THICK_PX, BAR_MARGIN_PX, BAR_COLOR);
 
 prm = struct('vox', VOX_UM, 'units', ORIENT_UNITS, 'zeroAxis', ORIENT_ZERO_AXIS, ...
@@ -142,9 +162,18 @@ for i = 1:numel(SUBJECTS)
             warning('%s.%s: seg missing or size mismatch, vessel stacks skipped.', sub, reg);
             doVes = false;
         end
+        k_rot = 0;
+        if ROTATE_UPRIGHT, k_rot = rot_k(sub, reg); end
         hueMap = [1 0];   % [sign offset]: hue = mod(sign*theta/180 + offset, 1)
         hueOK  = false;   % true = hueMap reproduces orient_rgb, so the wheel applies to fibers too
-        if CALIBRATE_HUE && (doVes || WRITE_WHEEL)
+        useCommon = COMMON_WHEEL && isfield(D, 'orient') && isequal(size(D.orient), sz(1:3));
+        if COMMON_WHEEL && ~useCommon
+            warning('%s.%s: no matching D.orient, cannot recolour; exporting orient_rgb with its own wheel.', sub, reg);
+        end
+        if useCommon
+            hueMap = common_hue_map(k_rot, ORIENT_ZERO_AXIS, ORIENT_CCW); hueOK = true;
+            fprintf('  common wheel: hue = mod(%+d*theta/180 + %.3f, 1) (rot90 k = %d)\n', hueMap(1), hueMap(2), k_rot);
+        elseif CALIBRATE_HUE && (doVes || WRITE_WHEEL)
             if isfield(D, 'orient') && isequal(size(D.orient), sz(1:3))
                 [hm, Rcal] = calibrate_hue(V, D.orient, WM, ORIENT_UNITS, vnorm, CAL_N);
                 fprintf('  hue fit: hue = mod(%+d*theta/180 + %.3f, 1), R = %.3f\n', hm(1), hm(2), Rcal);
@@ -171,10 +200,7 @@ for i = 1:numel(SUBJECTS)
             st  = [0; cumsum(cnt)];
         end
 
-        k_rot = 0;
-        if ROTATE_UPRIGHT, k_rot = rot_k(sub, reg); end
-
-        if WRITE_WHEEL
+        if WRITE_WHEEL && ~useCommon
             if hueOK, wtag = 'colorwheel'; else, wtag = 'colorwheel_vessel_only'; end
             fw = fullfile(out_dir, sprintf('%s_%s_%s.png', sub, reg, wtag));
             write_colorwheel(fw, hueMap, ORIENT_ZERO_AXIS, ORIENT_CCW, k_rot, WHEEL_PX, WHEEL_INNER);
@@ -212,7 +238,13 @@ for i = 1:numel(SUBJECTS)
             if ~isempty(tO) || ~isempty(tX)
                 img = squeeze(V(:,:,z,:));          % X x Y x 3
                 img(~isfinite(img)) = 0;
-                img = uint8(min(max(img * scl, 0), 255));
+                if useCommon                        % recolour from orient, brightness from orient_rgb
+                    if strcmp(FIBER_VALUE, 'flat'), val = ones(sz(1), sz(2));
+                    else, val = min(max(double(max(img, [], 3)) / vnorm, 0), 1); end
+                    img = fiber_colors(D.orient(:,:,z), ORIENT_UNITS, hueMap, val);
+                else
+                    img = uint8(min(max(img * scl, 0), 255));
+                end
                 img = paint(img, bg, uint8([0 0 0]));  % background -> black
                 img = paint(img, gm, GM_COLOR);        % GM -> gray
                 img = paint(img, ol, OUTLINE_COLOR);   % GM outline -> white
@@ -332,6 +364,24 @@ function close_stacks(ts)
 end
 
 % ---- colour mapping ----
+
+function map = common_hue_map(k, zeroAxis, ccw)
+    % [sign offset] such that hue = mod(sign*theta/180 + offset, 1) depends only on the direction on
+    % the displayed (rot90 k) image: hue = mod(phi/pi + 0.5, 1), phi CCW from the image +x axis
+    % (vertical = red, horizontal = cyan). Inverse of display_to_conv: phi0 = sgn*theta + th0.
+    th0 = 0; if strcmp(zeroAxis, 'dim1'), th0 = -pi/2; end
+    sgn = 1; if ~ccw, sgn = -1; end
+    map = [sgn, mod(th0 / pi + k / 2 + 0.5, 1)];
+end
+
+function img = fiber_colors(o, units, hueMap, val)
+    % fiber orientation slice -> uint8 RGB with the given hue map; value = brightness in [0, 1]
+    th = double(o); if strcmp(units, 'rad'), th = rad2deg(th); end
+    ok = isfinite(th);
+    hue = mod(hueMap(1) * mod(th, 180) / 180 + hueMap(2), 1); hue(~ok) = 0;
+    val(~ok) = 0;
+    img = uint8(round(255 * hsv2rgb(cat(3, hue, double(ok), val))));
+end
 
 function [map, R] = calibrate_hue(V, orient, WM, units, vnorm, nSamp)
     % Fit hue(orient_rgb) = mod(sgn * theta/180 + h0, 1) over WM voxels.

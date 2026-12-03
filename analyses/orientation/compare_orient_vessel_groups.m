@@ -45,7 +45,7 @@ VOX_UM = 20;
 
 ORIENT_UNITS     = 'deg';
 ORIENT_ZERO_AXIS = 'dim2';    % confirm with RUN_MODE = 'check'
-ORIENT_CCW       = true;
+ORIENT_CCW       = false;
 
 % vessel axis (structure tensor)
 SIGMA_D_UM    = 20;

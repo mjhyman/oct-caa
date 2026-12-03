@@ -30,7 +30,7 @@ addpath(genpath(fullfile(pwd, '..')))
 % Directory for loading seg, mus, ret, mask, epvs
 data_dir = '/projectnb/npbssmic/ns/CAA/';
 % Output figure directory
-fig_out = '/projectnb/npbssmic/ns/CAA/violin_plots_mus_ret/';
+fig_out = '/projectnb/npbssmic/ns/CAA/figures/violin_plots_mus_ret/';
 % Stats output directory
 stats_out = '/projectnb/npbssmic/ns/CAA/metrics/';
 % Voxel dimensions (microns) for all runs

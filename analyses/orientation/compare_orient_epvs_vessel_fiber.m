@@ -59,7 +59,7 @@ SUBJ_LS     = {'-','--'};
 VOX_UM = 20;
 ORIENT_UNITS     = 'deg';
 ORIENT_ZERO_AXIS = 'dim2';
-ORIENT_CCW       = true;
+ORIENT_CCW       = false;
 
 RET_FLOOR_PCTL = 10;          % percentile of pooled control WM retardance, per region
 RET_SAMPLE     = 2e6;

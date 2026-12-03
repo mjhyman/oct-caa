@@ -33,7 +33,7 @@ VOX_UM = 20;
 % Orientation encoding of caa.(sub).(reg).orient -- confirm with RUN_MODE='check'
 ORIENT_UNITS     = 'deg';    % 'auto' | 'deg' | 'rad'
 ORIENT_ZERO_AXIS = 'dim2';    % 0 deg along 'dim2' (image columns) or 'dim1' (image rows)
-ORIENT_CCW       = true;      % positive = counter-clockwise as displayed by imagesc
+ORIENT_CCW       = false;      % positive = counter-clockwise as displayed by imagesc
 
 % Structure tensor
 SIGMA_D_UM   = 20;            % derivative (pre-smoothing) scale
