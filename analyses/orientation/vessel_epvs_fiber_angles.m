@@ -49,7 +49,7 @@
 %   RUN_STAGE = 'all'     : compute, save samples.mat + CSVs, run the selected analyses
 %   RUN_STAGE = 'figures' : run the selected analyses from SAMPLES_MAT (analyses whose data were not computed
 %                           in that run are skipped with a warning)
-%   QC_ONLY = true        : sample only QC_PIECES of QC_VOLUME and draw FigQC1 (QC pieces) + FigM1 (methods schematic)
+% Methods figures (FigM1-3, FigSM2) and the synthetic sampling example (FigQC1) are drawn by methods_figures.m.
 %   TEST_MODE = true      : quick run on a random subset of pieces (TEST_N_PIECES per class and volume) and,
 %                           optionally, only TEST_VOLUMES; fewer bootstrap / shuffle repeats; output in TEST_*.
 %                           All vessels / EPVS still mask the tissue and claim their shell voxels, so each
@@ -65,7 +65,7 @@ TEST_MODE   = false;
 
 ANALYSES = struct( ...
     'core',           true, ...  %    theta / phi violins (Fig1-3), type 1 / type 2 heatmaps (Fig4-5), summary tables
-    'qc_sampling',    true, ...  % 1  sampling QC: example pieces in 3-D, en-face slice with sample and optic axes
+    'qc_sampling',    true, ...  % 1  sampling QC on the data: example pieces in 3-D, en-face slice with sample and optic axes
     'spatial_null',   true, ...  % 2  dphi vs global, block-shuffled and shifted-field nulls
     'vessel_level',   true, ...  % 3  one value per vessel (median over its samples)
     'sensitivity',    true, ...  % 4  sample length and shell distance (re-sampling: slow), theta / coherence cut-offs
@@ -80,9 +80,7 @@ ANALYSES = struct( ...
     'width_classes',  true, ...  % 13 vessels split into narrow / wide by diameter (EPVS not split): width figure, violins, stats
     'agreement_stack',true, ...  % 14 en-face stacks of per-voxel cos(2 dphi) in the shells (vessels, EPVS): TIFF + montage
     'odf_stack',      true, ...  % 15 en-face stacks of rose glyphs: fibers, all vessels, trunks / branches (wide / narrow if no trees): TIFF + montage
-    'trunk_branch',   true, ...  % 16 vessel skeleton graph -> trunks / branches: violins, QC slab, tree tables
-    'methods',        true);     % 17 methods figures (no data needed): FigM1 theta / shell optic axis / dphi;
-                                 %    FigM2 vessel structure-tensor axis (+ FigSM2 details); FigM3 EPVS axis
+    'trunk_branch',   true);     % 16 vessel skeleton graph -> trunks / branches: violins, QC slab, tree tables
 
 %% 1. Config ---------------------------------------------------------------
 SUBJECTS    = {'CAA26','CAA6'};
@@ -151,15 +149,6 @@ QC_Z          = NaN;              % QC slice (full-volume dim-3 index); NaN = sl
 QC_N_PER_TYPE = 2;                % example pieces per type (straight, curved, branched) and class
 QC_SLAB_UM    = 60;               % samples whose centroid is within +- this of the slice are drawn
 QC_MAX_VOX    = 30000;            % voxels drawn per example piece
-QC_PIECES     = 10587;            % piece ids (pieces.csv / tensor_voxel.mat of QC_VOLUME) drawn in FigQC1 (one row
-                                  % each); [] = automatic examples (straight / curved / branched)
-QC_ONLY       = true;            % true: sample only QC_PIECES in QC_VOLUME (every vessel / EPVS still masks tissue and
-                                  % claims its shell, so the values equal a full run); draws FigQC1 + FigM1 only
-QC_GLYPH_UM   = 60;               % optic-axis glyphs in FigQC1 / FigM1: one per cube of this size (shell voxels averaged)
-QC_TILT_DEG   = 30;               % FigQC1 camera: looking down through the section (gyrus at the top, as the stacks),
-                                  % tilted by this angle about the horizontal axis so the through-plane course shows
-QC_COLOR_UPRIGHT = true;          % as COLOR_UPRIGHT in vessel_orientation_isosurface.m: RGB key in the upright display
-                                  % frame (R = vertical, G = horizontal, B = through-plane)
 % 2 spatial null
 FIELD_SIGMA_UM = 100;             % smoothing of the optic-axis field (doubled-angle components)
 FIELD_MIN_W    = 0.2;             % minimum smoothed weight of eligible voxels
@@ -213,22 +202,13 @@ TRUNK_MIN_DIAM   = 'width_cut';   % ... and its trunk path's median diameter >= 
 TB_PURE_FRAC     = 0.75;          % sample = trunk if >= this fraction of its voxels map to the trunk, branch if
                                   % <= 1 - this; in between (straddles a junction): excluded
 
-% 17 methods figures
-EPVS_SIGMA_ALPHA = 2;             % FigM3: EPVS axis from the centreline tensor, sigma_I = this x local radius.
-                                  % Set to the value used in vessel_orientation_isosurface.m
-EPVS_ROUGHNESS   = 0.25;          % FigM3 synthetic EPVS: wall irregularity (SD of the radius, fraction)
-
 % test mode
 TEST_N_PIECES  = 300;             % random pieces per class and volume (among pieces spanning >= MIN_PIECE_UM)
 TEST_VOLUMES   = {};              % e.g. {'CAA26 Occipital'}; empty = all four volumes
-if QC_ONLY
-    TEST_MODE = false; TAG = 'QC_';
-    fprintf('QC ONLY: pieces %s of %s; FigQC1 and FigM1.\n', mat2str(QC_PIECES), QC_VOLUME);
-    assert(~isempty(QC_PIECES), 'QC_ONLY needs QC_PIECES.');
-elseif TEST_MODE
+if TEST_MODE
     N_BOOT = 100; N_BOOT_SMALL = 50; N_SHUFFLE = 20; N_SHIFT = 4; TAG = 'TEST_';
     fprintf('TEST MODE: %d pieces per class and volume, N_BOOT %d, N_SHUFFLE %d.\n', TEST_N_PIECES, N_BOOT, N_SHUFFLE);
-elseif ~QC_ONLY
+else
     TAG = '';
 end
 
@@ -253,7 +233,7 @@ prm = struct('vox', VOX_UM, 'units', ORIENT_UNITS, 'zeroAxis', ORIENT_ZERO_AXIS,
     'doField', ANALYSES.spatial_null, 'fieldSigma', FIELD_SIGMA_UM, 'fieldMinW', FIELD_MIN_W, ...
     'shiftUm', SHIFT_UM, 'nShift', N_SHIFT, 'doAlpha', ANALYSES.fiber_alpha, 'doPair', ANALYSES.epvs_vs_vessel, ...
     'pairMaxUm', PAIR_MAX_UM, 'doTiles', ANALYSES.mri_scale, 'tileUm', TILE_UM, 'tileMinWM', TILE_MIN_WM, ...
-    'doQC', false, 'qcPieces', QC_PIECES, 'qcOnly', QC_ONLY, 'qcZ', QC_Z, 'qcNPerType', QC_N_PER_TYPE, 'qcMaxVox', QC_MAX_VOX, ...
+    'doQC', false, 'qcZ', QC_Z, 'qcNPerType', QC_N_PER_TYPE, 'qcMaxVox', QC_MAX_VOX, ...
     'doStack', ANALYSES.agreement_stack, 'stackFile', '', 'nMontage', STACK_N_MONTAGE, ...
     'doODF', ANALYSES.odf_stack, 'odfTileUm', ODF_TILE_UM, 'odfSlabUm', ODF_SLAB_UM, 'odfBins', ODF_BINS, 'odfBaseUm', ODF_BASE_UM, ...
     'odfPageDpi', ODF_PAGE_DPI, 'doTrees', ANALYSES.trunk_branch || ANALYSES.odf_stack, ...
@@ -312,16 +292,11 @@ if strcmp(RUN_STAGE, 'all')
         if TEST_MODE && ~isempty(TEST_VOLUMES) && ~any(strcmpi(TEST_VOLUMES, VOL(v).name))
             fprintf('\n%s: skipped (TEST_VOLUMES)\n', VOL(v).name); continue
         end
-        if QC_ONLY && ~strcmpi(VOL(v).name, QC_VOLUME), continue; end
         base = sprintf('%s_%s', VOL(v).sub, VOL(v).reg); reg = VOL(v).reg;
         fprintf('\n%s\n', VOL(v).name); tV = tic;
         S_ = load(fullfile(ISO_DIR, base, [base '_tensor_voxel.mat']), 'TV'); TV = S_.TV; clear S_
         Vv = get_vol(caa, VOL(v).sub, reg);
-        pv = prm; pv.doQC = (ANALYSES.qc_sampling || ANALYSES.methods || QC_ONLY) && strcmpi(VOL(v).name, QC_VOLUME);
-        if QC_ONLY
-            pv.doField = false; pv.doAlpha = false; pv.doPair = false; pv.doTiles = false; pv.doStack = false;
-            pv.doODF = false; pv.doTrees = false;
-        end
+        pv = prm; pv.doQC = ANALYSES.qc_sampling && strcmpi(VOL(v).name, QC_VOLUME);
         pv.stackFile = fullfile(OUT_DIR, 'stacks', sprintf('agreement_%s_%s_%%s.tif', VOL(v).sub, reg));
         [Sv, Pv, Xv] = sample_volume(Vv, TV, pv, retFloor.(reg), retRef.(reg));
         tag3 = @(Tb) [table(repmat(string(VOL(v).sub), height(Tb), 1), repmat(string(reg), height(Tb), 1), ...
@@ -332,7 +307,7 @@ if strcmp(RUN_STAGE, 'all')
         STK{v} = Xv.STK; ODF{v} = Xv.ODF; TREE{v} = Xv.TREE;
         fprintf('  [%5.0f s] pieces %d (with samples %d) | samples %d | axis valid %d | dphi valid %d\n', toc(tV), ...
             height(Pv), nnz(Pv.n_samples > 0), height(Sv), nnz(Sv.valid_axis), nnz(Sv.valid_dphi));
-        if ANALYSES.sensitivity && ~QC_ONLY
+        if ANALYSES.sensitivity
             for q = 1:size(SENS_RUNS, 1)
                 ps = prm; ps.doField = false; ps.doAlpha = false; ps.doPair = false; ps.doTiles = false; ps.doQC = false;
                 ps.doStack = false; ps.doODF = false; ps.doTrees = false;
@@ -374,8 +349,7 @@ G = struct('VOL', VOL, 'subj', {SUBJECTS}, 'regs', {REGIONS}, 'regLab', REG_LABE
     'sensTheta', SENS_THETA, 'sensCoh', SENS_AXIS_COH, 'avMaxLag', AV_MAX_LAG, 'avNQuery', AV_N_QUERY, ...
     'pairMinFrac', PAIR_MIN_FRAC, 'alphaEdges', ALPHA_BIN_EDGES, 'tileMinSamples', TILE_MIN_SAMPLES, ...
     'widthMinDBIC', WIDTH_MIN_DBIC, 'trunkMinLen', TRUNK_MIN_LEN_UM, 'trunkMinDiam', TRUNK_MIN_DIAM, ...
-    'tbPure', TB_PURE_FRAC, 'qcGlyphUm', QC_GLYPH_UM, 'qcTilt', QC_TILT_DEG, 'qcUpright', QC_COLOR_UPRIGHT, ...
-    'qcOnly', QC_ONLY, 'epvsAlpha', EPVS_SIGMA_ALPHA, 'epvsRough', EPVS_ROUGHNESS);
+    'tbPure', TB_PURE_FRAC);
 G.sph = ['Spherical coordinates: \theta = angle from the through-plane axis z (0° = straight through the ' ...
     'en-face plane, 90° = in it); \phi = en-face azimuth'];
 if ~isfield(prm, 'shiftUm'), G.prm.shiftUm = SHIFT_UM; G.prm.nShift = N_SHIFT; end
@@ -384,10 +358,6 @@ G.prm.odfPageDpi = ODF_PAGE_DPI;                    % rendering only: the curren
 
 ran = {};
 step = @(name, ok, why, fn) run_step(name, ok, why, fn);
-if QC_ONLY      % only the QC example figure and the methods figure
-    fn_ = fieldnames(ANALYSES); for i_ = 1:numel(fn_), ANALYSES.(fn_{i_}) = false; end
-    ANALYSES.qc_sampling = true; ANALYSES.methods = true;
-end
 if ANALYSES.core, ran{end+1} = step('core', true, '', @() run_core(T, PT, G)); end
 if ANALYSES.qc_sampling
     ran{end+1} = step('qc_sampling', ~isempty(QC), 'no QC data (QC_VOLUME not computed)', @() an_qc(T, PT, QC, G));
@@ -434,11 +404,6 @@ end
 if ANALYSES.odf_stack
     ran{end+1} = step('odf_stack', iscell(ODF) && any(~cellfun(@isempty, ODF)), 'fiber ODFs not computed', ...
         @() an_odf(T, ODF, G));
-end
-if ANALYSES.methods
-    ran{end+1} = step('methods', true, '', @() an_methods(G));
-    ran{end+1} = step('methods_tensor', true, '', @() an_methods_tensor(G));
-    ran{end+1} = step('methods_epvs', true, '', @() an_methods_epvs(G));
 end
 if ANALYSES.trunk_branch
     ran{end+1} = step('trunk_branch', has_data(T, 'trunk_frac'), 'vessel trees not computed', @() an_trunk(T, TREE, G));
@@ -547,12 +512,6 @@ function [S, P, X] = sample_volume(V, TV, prm, floorB, retRef)
         end
         fprintf('  test mode: %d of %d pieces (vessel %d, EPVS %d)\n', nnz(selP), nP, ...
             nnz(selP & clsPre == 1), nnz(selP & clsPre == 2));
-    end
-    if prm.doQC && ~isempty(getfield_or(prm, 'qcPieces', []))
-        fp = ismember(uP, prm.qcPieces);                        % QC pieces always sampled
-        if getfield_or(prm, 'qcOnly', false), selP = fp; else, selP = selP | fp; end
-        miss = setdiff(prm.qcPieces(:), uP(fp));
-        if ~isempty(miss), warning('QC_PIECES not found in this volume: %s', mat2str(miss')); end
     end
     pieceOfRow = zeros(nSR, 1); pieceOfRow(rowsP) = gP;
     sampOfRow = zeros(nSR, 1); intRow = false(nSR, 1); dvRow = nan(nSR, 1); sRow = nan(nSR, 1); skDiam = nan(nSR, 1);
@@ -665,10 +624,6 @@ function [S, P, X] = sample_volume(V, TV, prm, floorB, retRef)
         X.QC = qc_collect(SR, sc, sz, off, sampOfRow, sRow, members, selP, pNs, pCoh, pBranch, pCls, uP, ...
             clsVol, tis, wm, prm);
     end
-    qcF = qc_forced();          % QC pieces: every voxel with its axis; shell voxels added in the shell loop
-    if prm.doQC && nS > 0 && ~isempty(getfield_or(prm, 'qcPieces', []))
-        qcF = qc_forced(SR, members, uP, sampOfRow, prm.qcPieces);
-    end
 
     % ---- optic-axis ODF per tile x slab (fibers; vessel ODFs are built from the samples later) ----
     if prm.doODF
@@ -704,10 +659,6 @@ function [S, P, X] = sample_volume(V, TV, prm, floorB, retRef)
         e = elig(L); se = sh(e); t2 = 2 * deg2rad(double(th(L(e))));
         Cs = Cs + accumarray(se, cos(t2), [nS 1]); Ss = Ss + accumarray(se, sin(t2), [nS 1]);
         Ns = Ns + accumarray(se, 1, [nS 1]);
-        for q = find([qcF.cls] == c)          % QC pieces: the shell voxels their samples used, with the optic axis
-            mq = e & ismember(sh, qcF(q).samples); [qa1, qa2, qa3] = ind2sub(sz, L(mq));
-            qcF(q).shell = [qa1 + off(1), qa2 + off(2), qa3 + off(3), double(th(L(mq))), sh(mq)];
-        end
         if prm.doStack
             % per-voxel agreement in this class's shells: cos(2 x (optic axis - sample axis)), +1 parallel, -1 perp.
             cv = nan(numel(L), 1); okv = e & isfinite(phiS(sh));
@@ -723,7 +674,6 @@ function [S, P, X] = sample_volume(V, TV, prm, floorB, retRef)
         end
         clear L sh e se t2 al ka
     end
-    if ~isempty(qcF) && ~isempty(X.QC), X.QC.forced = qcF; end
     clear clsVol rowS alphaVol
     phiOA = mod(0.5 * atan2d(Ss, Cs), 180); phiOA(Ns == 0) = NaN;
     Roa = hypot(Cs, Ss) ./ max(Ns, 1); Roa(Ns == 0) = NaN;
@@ -1538,9 +1488,6 @@ end
 function an_qc(T, PT, QC, G) %#ok<INUSL>
     v = QC.vol; Y = T(T.vol == v, :); vox = G.prm.vox; SU = G.prm.sampleUm;
     E = QC.examples; nE = numel(E);
-    if isfield(QC, 'forced') && ~isempty(QC.forced)
-        qc_pieces_figure(Y, QC, G); nE = 0;                       % QC_PIECES replace the automatic examples
-    end
     if nE > 0
         nCol = max(1, max(arrayfun(@(c) nnz([E.cls] == c), 1:2)));
         f = figure('Color', 'w', 'Position', [40 40 360 * nCol 760]);
@@ -1570,10 +1517,9 @@ function an_qc(T, PT, QC, G) %#ok<INUSL>
         end
         title(tl, {sprintf('%s: example pieces, voxels alternately shaded by %g \\mum sample; black: sample axis (dotted: invalid)', ...
             G.VOL(v).name, SU), 'Straight = highest whole-piece coherence, curved = lowest, branched = skeleton branch points'});
-        save_fig(f, G.outDir, 'FigQC1_example_pieces');
+        save_fig(f, G.outDir, 'FigQC1_data_example_pieces');
     end
 
-    if getfield_or(G, 'qcOnly', false), return; end               % QC_ONLY: only the QC pieces are sampled
     % en-face slice with sample axes and optic-axis directions
     B = QC.base; cmap = [1 1 1; 0.70 0.70 0.70; 0.92 0.92 0.92; 0.95 0.70 0.65; 0.70 0.80 0.95];
     f = figure('Color', 'w', 'Position', [60 60 1100 900]); ax = axes(f);
@@ -2647,829 +2593,6 @@ function an_trunk(T, TREE, G)
     end
 end
 
-% ---- QC pieces (FigQC1) and methods figure (FigM1) ----
-
-function F = qc_forced(SR, members, uP, sampOfRow, ids)
-    % every voxel of the requested pieces: full-volume subscripts, voxel axis and validity, sample row
-    F = struct('piece_id', {}, 'cls', {}, 'sub', {}, 'axis', {}, 'valid', {}, 'sample_row', {}, 'samples', {}, ...
-        'shell', {});
-    if nargin == 0, return; end
-    for id = ids(:)'
-        i = find(uP == id, 1); if isempty(i), continue; end
-        rr = members{i};
-        F(end+1) = struct('piece_id', id, 'cls', max(SR.cls(rr)), 'sub', SR.sub(rr, :), 'axis', SR.axV(rr, :), ...
-            'valid', SR.valid(rr), 'sample_row', sampOfRow(rr), 'samples', unique(sampOfRow(rr(sampOfRow(rr) > 0))), ...
-            'shell', zeros(0, 5)); %#ok<AGROW>
-    end
-end
-
-function k = rot_k_disp(sub, reg)
-    % in-plane display turn (rot90 k) of vessel_orientation_isosurface.m / export_orient_rgb_tif.m (upright = gyrus up)
-    s = lower(strrep(sub, '_', '')); isOcc = contains(lower(reg), 'occ'); k = 0;
-    if isOcc && (strcmp(s, 'caa6') || strcmp(s, 'caa22')), k = -1;
-    elseif isOcc && strcmp(s, 'caa26'), k = 1; end
-end
-
-function D = to_disp(A, k)
-    % [dim1 dim2 dim3] (points or directions) -> upright display [X Y Z]: in-plane rot90(k) as the TIFs and
-    % renders, X = image column (right), Y = -image row (up), Z = dim3. Same picture as the isosurface renders.
-    r = A(:, 1); c = A(:, 2);
-    for s = 1:mod(k, 4), [r, c] = deal(-c, r); end
-    D = [c, -r, A(:, 3)];
-end
-
-function d = oa_dir_native(thDeg, prm)
-    % optic-axis angle (orient convention, deg) -> unit en-face direction [dim1 dim2 0]
-    tD = conv_to_display(deg2rad(thDeg(:)), prm.zeroAxis, prm.ccw);
-    d = [-sin(tD), cos(tD), zeros(numel(tD), 1)];
-end
-
-function map = hue_map_common(k, zeroAxis, ccw)
-    % as common_hue_map in vessel_orientation_isosurface.m: hue = mod(map(1) * theta / 180 + map(2), 1) gives
-    % the shared upright wheel (colorwheel_common.png: vertical = red, horizontal = cyan)
-    th0 = 0; if strcmp(zeroAxis, 'dim1'), th0 = -pi/2; end
-    sgn = 1; if ~ccw, sgn = -1; end
-    map = [sgn, mod(th0 / pi + k / 2 + 0.5, 1)];
-end
-
-function C = rgb_dir(ax, ok, k, upright)
-    % as dir_rgb in vessel_orientation_isosurface.m: |axis| (dim1, dim2, dim3); invalid -> grey; COLOR_UPRIGHT:
-    % R/G swapped for volumes turned 90 deg so that R = vertical, G = horizontal on the upright display
-    C = abs(ax) ./ max(vecnorm(ax, 2, 2), eps);
-    bad = ~ok(:) | any(~isfinite(ax), 2); C(bad, :) = repmat([0.55 0.55 0.55], nnz(bad), 1);
-    if upright && mod(k, 2) == 1, C = C(:, [2 1 3]); end
-end
-
-function M = piece_mesh(sub, vox, k)
-    % isosurface of the piece (Gaussian sigma 1 voxel, level 0.5, as the isosurface script); vertices in display
-    % um; vrow = row of the piece voxel nearest to each vertex
-    lo = min(sub, [], 1) - 3; B = sub - lo; bs = max(B, [], 1) + 3;
-    li = sub2ind(bs, B(:, 1), B(:, 2), B(:, 3));
-    Mk = false(bs); Mk(li) = true; [~, nI] = bwdist(Mk);
-    [Fc, Q] = isosurface(imgaussfilt3(single(Mk), 1), 0.5);      % Q = [dim2 dim1 dim3]
-    Pv = Q(:, [2 1 3]); Fc = Fc(:, [1 3 2]);
-    s = min(max(round(Pv), 1), bs);
-    [~, vrow] = ismember(double(nI(sub2ind(bs, s(:, 1), s(:, 2), s(:, 3)))), li);
-    M = struct('F', Fc, 'V', to_disp((Pv + lo) * vox, k), 'vrow', max(vrow, 1));
-end
-
-function GL = shell_glyphs(shell, Ys, k, cellUm, G)
-    % one glyph per cellUm cube of the shell: centroid, doubled-angle mean optic axis, mean cos 2 dphi to each
-    % voxel's own sample; 'steep' = most of the cube's voxels belong to samples with theta < shade or no axis
-    vox = G.prm.vox;
-    GL = struct('P', zeros(0, 3), 'D', zeros(0, 3), 'th', zeros(0, 1), 'agree', zeros(0, 1), 'steep', false(0, 1));
-    if isempty(shell), return; end
-    [ok, j] = ismember(shell(:, 5), Ys.row_in_vol); shell = shell(ok, :); j = j(ok);
-    if isempty(shell), return; end
-    phiS = Ys.phi_struct(j); stp = ~(Ys.valid_axis(j) & Ys.theta(j) >= G.shade);
-    [~, ~, cid] = unique(floor((shell(:, 1:3) - 1) * vox / cellUm), 'rows');
-    n = max(cid);
-    cen = [accumarray(cid, shell(:, 1)), accumarray(cid, shell(:, 2)), accumarray(cid, shell(:, 3))] ...
-        ./ accumarray(cid, 1);
-    t2 = 2 * deg2rad(shell(:, 4));
-    thm = mod(rad2deg(atan2(accumarray(cid, sin(t2)), accumarray(cid, cos(t2)))) / 2, 180);
-    ag = cosd(2 * (shell(:, 4) - phiS)); ag(~isfinite(ag)) = NaN;
-    GL.agree = accumarray(cid, ag, [n 1], @(x) mean(x, 'omitnan'));
-    GL.steep = accumarray(cid, double(stp), [n 1]) ./ accumarray(cid, 1) > 0.5;
-    GL.P = to_disp(cen * vox, k); GL.D = to_disp(oa_dir_native(thm, G.prm), k); GL.th = thm;
-end
-
-function draw_glyphs3(ax, GL, C, halfLen, lw)
-    % flat line glyphs (en-face) grouped by colour (C: n x 3)
-    if isempty(GL.P), return; end
-    [uc, ~, g] = unique(round(C * 50) / 50, 'rows');
-    for i = 1:size(uc, 1)
-        m = find(g == i); P = GL.P(m, :); D = GL.D(m, :) * halfLen;
-        X = [P - D, P + D, nan(numel(m), 3)]';
-        plot3(ax, X([1 4 7], :), X([2 5 8], :), X([3 6 9], :), '-', 'Color', uc(i, :), 'LineWidth', lw);
-    end
-end
-
-function C = glyph_wheel_rgb(th, k, prm)
-    hm = hue_map_common(k, prm.zeroAxis, prm.ccw);
-    C = hsv2rgb([mod(hm(1) * th(:) / 180 + hm(2), 1), ones(numel(th), 2)]);
-end
-
-function C = glyph_agree_rgb(GL)
-    cm = agreement_cmap(); d = cm(7:end, :);                     % -1 red (perpendicular) ... +1 blue (parallel)
-    a = GL.agree; i = round((min(max(a, -1), 1) + 1) / 2 * (size(d, 1) - 1)) + 1; i(~isfinite(i)) = 1;
-    C = d(i, :); C(GL.steep | ~isfinite(a), :) = repmat([0.62 0.62 0.62], nnz(GL.steep | ~isfinite(a)), 1);
-end
-
-function draw_sample_axes(ax, Ys, k, vox, SU, lwValid)
-    for i = 1:height(Ys)
-        a = [Ys.ax1(i) Ys.ax2(i) Ys.ax3(i)]; if ~all(isfinite(a)), continue; end
-        c0 = to_disp([Ys.cen_dim1(i) Ys.cen_dim2(i) Ys.cen_dim3(i)] * vox, k); u = to_disp(a, k);
-        X = c0 + 0.5 * SU * [-1; 1] * u;
-        if Ys.valid_axis(i), st = {'-', 'LineWidth', lwValid}; else, st = {':', 'LineWidth', 1}; end
-        plot3(ax, X(:, 1), X(:, 2), X(:, 3), st{:}, 'Color', 'k');
-    end
-end
-
-function P = arc3(c, a, b, r, n)
-    % arc of radius r around c from unit vector a to unit vector b (slerp)
-    a = a(:)' / norm(a); b = b(:)' / norm(b); w = acos(max(-1, min(1, dot(a, b))));
-    t = linspace(0, 1, n)';
-    if w < 1e-6, P = c + r * repmat(a, n, 1); return; end
-    P = c + r * (sin((1 - t) * w) * a + sin(t * w) * b) / sin(w);
-end
-
-function cyl(ax, p0, u, len, rad, col, alpha)
-    % translucent cylinder of length len along unit u centred at p0
-    u = u(:)' / norm(u); n1 = null(u); [tt, zz] = meshgrid(linspace(0, 2 * pi, 40), linspace(-len / 2, len / 2, 2));
-    X = p0(1) + zz * u(1) + rad * (cos(tt) * n1(1, 1) + sin(tt) * n1(1, 2));
-    Y = p0(2) + zz * u(2) + rad * (cos(tt) * n1(2, 1) + sin(tt) * n1(2, 2));
-    Z = p0(3) + zz * u(3) + rad * (cos(tt) * n1(3, 1) + sin(tt) * n1(3, 2));
-    surf(ax, X, Y, Z, 'FaceColor', col, 'EdgeColor', 'none', 'FaceAlpha', alpha);
-end
-
-function d = cam_dir_tilt(tilt)
-    % unit vector from the target toward the camera: down through the section (+z side), tilted by 'tilt' deg
-    % about the horizontal (x) axis toward -y, so with up = +y the gyrus stays at the top of the screen
-    d = [0, -sind(tilt), cosd(tilt)];
-end
-
-function [rt, up] = cam_basis(d, upHint)
-    % screen right / up unit vectors for a camera at direction d (target -> camera) with the up hint
-    d = d(:)' / norm(d); up = upHint(:)' - dot(upHint, d) * d; up = up / norm(up); rt = cross(up, d);
-end
-
-function set_cam(ax, d, upHint, V)
-    % orthographic camera on the data V (n x 3) from direction d with screen-up along upHint
-    lo = min(V, [], 1); hi = max(V, [], 1); c = (lo + hi) / 2; R = max(norm(hi - lo), eps);
-    set(ax, 'Projection', 'orthographic', 'CameraTarget', c, 'CameraPosition', c + 20 * R * d(:)' / norm(d), ...
-        'CameraUpVector', upHint(:)');
-end
-
-function L = silhouette3(V, d, upHint, alphaR)
-    % dashed-outline polylines: boundary of the mesh vertices projected on the screen plane of camera d (alpha
-    % shape, holes filled), as 3-D vertex chains (they fall exactly on the outline from this camera only)
-    L = {};
-    [rt, up] = cam_basis(d, upHint); P = [V * rt', V * up'];
-    if size(P, 1) < 4, return; end
-    shp = alphaShape(P(:, 1), P(:, 2), alphaR, 'HoleThreshold', 1e15);
-    bf = boundaryFacets(shp); if isempty(bf), return; end
-    iv = knnsearch(P, shp.Points);                               % alpha-shape points -> mesh vertices
-    g = graph(bf(:, 1), bf(:, 2)); cc = conncomp(g);
-    for c = unique(cc(unique(bf(:))))
-        nd = find(cc == c); if numel(nd) < 3, continue; end
-        o = dfsearch(g, nd(1)); o = [o(:); o(1)];
-        L{end+1} = V(iv(o), :); %#ok<AGROW>
-    end
-end
-
-function finish3(ax, d, Vall, barUm, xyLab)
-    % equal axes, no box; camera d with the gyrus (+y) up; scale bar along x; x / y / z arrows in a corner
-    if nargin < 5, xyLab = {'x', 'y (gyrus)', 'z'}; end
-    axis(ax, 'equal'); axis(ax, 'off'); hold(ax, 'on');
-    lo = min(Vall, [], 1); hi = max(Vall, [], 1); pad = 0.06 * max(hi - lo);
-    xlim(ax, [lo(1) hi(1)] + pad * [-1 1]); ylim(ax, [lo(2) hi(2)] + pad * [-1 1]); zlim(ax, [lo(3) hi(3)] + pad * [-1 1]);
-    set_cam(ax, d, [0 1 0], [lo - pad; hi + pad]);
-    L = 0.14 * max(hi(1:2) - lo(1:2)); p0 = [lo(1) - pad * 0.5, lo(2) - pad * 0.5, hi(3)];
-    E = eye(3); col = [0.35 0.35 0.35];
-    for i = 1:3
-        q = p0 + L * E(i, :);
-        plot3(ax, [p0(1) q(1)], [p0(2) q(2)], [p0(3) q(3)], '-', 'Color', col, 'LineWidth', 1.4);
-        text(ax, q(1) + 0.12 * L * E(i, 1), q(2) + 0.12 * L * E(i, 2), q(3) + 0.12 * L * E(i, 3), xyLab{i}, ...
-            'FontSize', 8, 'Color', col);
-    end
-    if barUm > 0
-        plot3(ax, p0(1) + L * 1.6 + [0 barUm], p0(2) * [1 1], p0(3) * [1 1], 'k-', 'LineWidth', 3);
-        text(ax, p0(1) + L * 1.6 + barUm / 2, p0(2), p0(3), sprintf('%g \\mum', barUm), 'HorizontalAlignment', 'center', ...
-            'VerticalAlignment', 'top', 'FontSize', 8);
-    end
-end
-
-function qc_pieces_figure(Y, QC, G)
-    % FigQC1: one row per QC piece, camera down through the section (gyrus at the top) tilted QC_TILT_DEG.
-    % Left: isosurface coloured by the voxel structure-tensor direction (RGB, upright frame). Middle: sample axes
-    % (black), dashed outline, optic-axis glyphs on the colour wheel. Right: translucent 100 um sample sleeves,
-    % sample axes, glyphs coloured by cos 2 dphi to their sample.
-    FQ = QC.forced; nF = numel(FQ); vox = G.prm.vox; SU = G.prm.sampleUm; VOLq = G.VOL(QC.vol);
-    k = rot_k_disp(VOLq.sub, VOLq.reg); cellUm = G.qcGlyphUm; bar = 200; d = cam_dir_tilt(G.qcTilt);
-    if mod(k, 2) == 1, dl = {'dim 1', 'dim 2'}; else, dl = {'dim 2', 'dim 1'}; end
-    lab = {sprintf('x (%s)', dl{1}), sprintf('y (%s, gyrus)', dl{2}), 'z (dim 3)'};
-    f = figure('Color', 'w', 'Position', [30 30 1750 560 * nF + 230]);
-    tl = tiledlayout(f, 4 * nF + 1, 3, 'TileSpacing', 'compact', 'Padding', 'compact');
-    tile = @(r, c) (r - 1) * 3 + c;
-    for q = 1:nF
-        P = FQ(q); c = P.cls; nm = sprintf('%s %d', G.clsLab{c}, P.piece_id);
-        M = piece_mesh(P.sub, vox, k);
-        Ys = Y(ismember(Y.row_in_vol, P.samples), :); Ys = sortrows(Ys, 'sample');
-        GL = shell_glyphs(P.shell, Ys, k, cellUm, G); hl = 0.42 * cellUm;
-        Vall = [M.V; GL.P];
-
-        % left: structure-tensor direction
-        ax = nexttile(tl, tile(4 * (q - 1) + 1, 1), [4 1]); hold(ax, 'on');
-        patch(ax, 'Faces', M.F, 'Vertices', M.V, 'FaceVertexCData', rgb_dir(P.axis(M.vrow, :), P.valid(M.vrow), k, G.qcUpright), ...
-            'FaceColor', 'interp', 'EdgeColor', 'none', 'FaceLighting', 'gouraud', 'AmbientStrength', 0.5, ...
-            'DiffuseStrength', 0.6, 'SpecularStrength', 0.1);
-        finish3(ax, d, Vall, bar, lab); camlight(ax, 'headlight');
-        title(ax, {sprintf('%s: structure-tensor direction', nm), sprintf('%d voxels, %d samples', size(P.sub, 1), ...
-            height(Ys))}, 'FontSize', G.font);
-
-        % middle: sample axes, dashed outline, optic axis on the colour wheel
-        ax = nexttile(tl, tile(4 * (q - 1) + 1, 2), [4 1]); hold(ax, 'on');
-        draw_glyphs3(ax, GL, glyph_wheel_rgb(GL.th, k, G.prm), hl, 1.3);
-        draw_sample_axes(ax, Ys, k, vox, SU, 2.2);
-        finish3(ax, d, Vall, bar, lab);
-        SL = silhouette3(M.V, d, [0 1 0], 2 * vox);
-        for i = 1:numel(SL), plot3(ax, SL{i}(:, 1), SL{i}(:, 2), SL{i}(:, 3), '--', 'Color', 'k', 'LineWidth', 1); end
-        title(ax, {sprintf('%s: sample axes, outline (dashed)', nm), sprintf('optic axis in the shell (one glyph per %g \\mum cube)', ...
-            cellUm)}, 'FontSize', G.font);
-
-        % right: glass sleeves, axes, agreement
-        ax = nexttile(tl, tile(4 * (q - 1) + 1, 3), [4 1]); hold(ax, 'on');
-        c1 = G.clsCol(c, :); c2 = 1 - 0.45 * (1 - c1);
-        sr = P.sample_row(M.vrow); [~, j] = ismember(sr, Ys.row_in_vol);
-        Cv = repmat([0.85 0.85 0.85], numel(sr), 1); par = j > 0 & mod(Ys.sample(max(j, 1)), 2) == 1;
-        Cv(j > 0 & par, :) = repmat(c1, nnz(j > 0 & par), 1); Cv(j > 0 & ~par, :) = repmat(c2, nnz(j > 0 & ~par), 1);
-        patch(ax, 'Faces', M.F, 'Vertices', M.V, 'FaceVertexCData', Cv, 'FaceColor', 'interp', 'EdgeColor', 'none', ...
-            'FaceAlpha', 0.15, 'FaceLighting', 'gouraud', 'AmbientStrength', 0.7, 'DiffuseStrength', 0.4, 'SpecularStrength', 0);
-        draw_glyphs3(ax, GL, glyph_agree_rgb(GL), hl, 1.3);
-        draw_sample_axes(ax, Ys, k, vox, SU, 2.2);
-        finish3(ax, d, Vall, bar, lab); camlight(ax, 'headlight');
-        nv = Ys.valid_dphi & Ys.inplane_ok;
-        title(ax, {sprintf('%s: %g \\mum sample sleeves (alternating)', nm, SU), sprintf(['glyphs: cos 2\\Delta\\phi to their ' ...
-            'sample; median \\Delta\\phi %.0f° (%d samples with \\theta \\geq %g°)'], median(Ys.dphi(nv), 'omitnan'), nnz(nv), G.shade)}, ...
-            'FontSize', G.font);
-    end
-    keys_row(tl, tile(4 * nF + 1, 1), k, d, G);
-    title(tl, {sprintf('%s: QC sampling, viewed down through the section with the gyrus at the top, tilted %g°', ...
-        G.VOL(QC.vol).name, G.qcTilt), ['Glyphs: optic axis averaged over the shell voxels the samples used (\leq 100 \mum, ' ...
-        'WM, above the retardance floor), drawn flat (in-plane only). Black: sample axis (dotted: invalid)']}, 'FontSize', G.font);
-    save_fig(f, G.outDir, 'FigQC1_example_pieces');
-end
-
-function wheel_key(ax, fs, ttl)
-    % shared upright wheel (colorwheel_common): hue = mod(phi / 180 + 0.5, 1), phi CCW from x; y (gyrus) = red
-    n = 241; [cc, rr] = meshgrid(1:n, 1:n); c0 = (n + 1) / 2;
-    xx = (cc - c0) / (n / 2); yy = (rr - c0) / (n / 2); rad = hypot(xx, yy);
-    img = hsv2rgb(cat(3, mod(atan2(yy, xx) / pi + 0.5, 1), ones(n), ones(n)));
-    image(ax, 'XData', [-1 1], 'YData', [-1 1], 'CData', img, 'AlphaData', double(rad <= 1 & rad >= 0.4));
-    hold(ax, 'on'); axis(ax, 'image'); axis(ax, 'off'); set(ax, 'YDir', 'normal');
-    text(ax, 0, 1.08, 'y (gyrus)', 'HorizontalAlignment', 'center', 'VerticalAlignment', 'bottom', 'FontSize', fs - 2);
-    text(ax, 1.08, 0, 'x', 'HorizontalAlignment', 'left', 'FontSize', fs - 2);
-    xlim(ax, [-1.35 1.35]); ylim(ax, [-1.1 1.35]);
-    if nargin > 2, title(ax, ttl, 'FontSize', fs - 1); end
-end
-
-function keys_row(tl, t1, k, d, G)
-    % colour keys under the three columns: RGB direction sphere (same camera), optic-axis wheel, cos 2 dphi bar
-    ax = nexttile(tl, t1); [x, y, z] = sphere(80); hold(ax, 'on');
-    if G.qcUpright || mod(k, 2) == 0, C = cat(3, abs(y), abs(x), abs(z)); else, C = cat(3, abs(x), abs(y), abs(z)); end
-    surf(ax, x, y, z, C, 'EdgeColor', 'none'); axis(ax, 'equal'); axis(ax, 'off');
-    E = 1.45 * eye(3); L = {'x (G)', 'y, gyrus (R)', 'z (B)'};
-    for i = 1:3
-        plot3(ax, [0 E(i, 1)], [0 E(i, 2)], [0 E(i, 3)], 'k-', 'LineWidth', 1);
-        text(ax, 1.1 * E(i, 1), 1.1 * E(i, 2), 1.1 * E(i, 3), L{i}, 'FontSize', G.font - 2);
-    end
-    set_cam(ax, d, [0 1 0], [-1.6 -1.6 -1.6; 1.6 1.6 1.6]); camlight(ax, 'headlight'); lighting(ax, 'gouraud');
-    title(ax, {'Structure direction: R = |y|, G = |x|, B = |z|', 'grey: tube coherence < 0.5'}, 'FontSize', G.font - 1);
-    ax = nexttile(tl, t1 + 1);
-    wheel_key(ax, G.font, {'Optic axis (en-face) on the shared wheel', 'y (gyrus) = red, x = cyan'});
-    ax = nexttile(tl, t1 + 2); cm = agreement_cmap(); dm = cm(7:end, :); hold(ax, 'on');
-    image(ax, 'XData', [-1 1], 'YData', [0 1], 'CData', reshape(dm, 1, [], 3));
-    patch(ax, [1.15 1.4 1.4 1.15], [0 0 1 1], [0.62 0.62 0.62], 'EdgeColor', 'none');
-    text(ax, -1, -0.15, {'-1', 'perpendicular'}, 'HorizontalAlignment', 'center', 'VerticalAlignment', 'top', 'FontSize', G.font - 2);
-    text(ax, 0, -0.15, {'0', '(45°)'}, 'HorizontalAlignment', 'center', 'VerticalAlignment', 'top', 'FontSize', G.font - 2);
-    text(ax, 1, -0.15, {'+1', 'parallel'}, 'HorizontalAlignment', 'center', 'VerticalAlignment', 'top', 'FontSize', G.font - 2);
-    text(ax, 1.275, -0.15, {'', '\theta < 45°'}, 'HorizontalAlignment', 'left', 'VerticalAlignment', 'top', 'FontSize', G.font - 2);
-    axis(ax, 'off'); xlim(ax, [-1.2 1.9]); ylim(ax, [-1.2 1.6]); pbaspect(ax, [3.5 1 1]);
-    title(ax, 'cos 2\Delta\phi: optic axis vs its sample axis', 'FontSize', G.font - 1);
-end
-
-function F = footprint(u, n1, len, r, t)
-    % en-face (x, y) outline of a cylinder segment (axis u, radius r, length len, centred at 0): convex hull of
-    % its two end circles projected along z
-    E = [];
-    for sgn = [-1 1]
-        E = [E; sgn * len / 2 * u + r * (cos(t) * n1(:, 1)' + sin(t) * n1(:, 2)')]; %#ok<AGROW>
-    end
-    h = convhull(E(:, 1), E(:, 2)); F = E(h, 1:2);
-end
-
-function phi_arc(ax, zb, pu, r, col, fs)
-    % arc in the en-face plane (height zb) from x to the projection direction pu, labelled phi
-    A = arc3([0 0 zb], [1 0 0], pu, r, 40);
-    plot3(ax, A(:, 1), A(:, 2), A(:, 3), '-', 'Color', 'w', 'LineWidth', 4.5);
-    plot3(ax, A(:, 1), A(:, 2), A(:, 3), '-', 'Color', col, 'LineWidth', 2.2);
-    m = A(20, :) - [0 0 zb]; m = m / norm(m);
-    text(ax, 1.3 * r * m(1), 1.3 * r * m(2), zb, '\phi', 'Color', col, 'FontSize', fs + 3, 'FontWeight', 'bold', ...
-        'HorizontalAlignment', 'center');
-end
-
-function an_methods(G)
-    % FigM1 (schematic, display frame: x horizontal, y toward the gyrus, z through-plane; example theta = 55 deg):
-    % (a) theta as seen side-on, with sin(theta) = en-face length and the 45 deg cut-off below; (b) one sample's
-    % shell and its in-plane optic axis, same camera as (a); (c) that sample projected en face over all depths,
-    % gyrus up as in the stacks: shell footprint, every glyph, phi_oa = their doubled-angle mean (green), the
-    % sample axis projection (black) and dphi.
-    fs = G.font; th = 55; ph = 35; rV = 0.13; rS = 0.45; sL = 1.0;     % sL: one sample's length
-    oa = 50;                                                        % fibres near-parallel to the vessel, as in the data
-    zb = -0.85;                                                     % en-face plane drawn below the sample
-    u = [sind(th) * cosd(ph), sind(th) * sind(ph), cosd(th)]; pu = [cosd(ph) sind(ph) 0]; o = [cosd(oa) sind(oa) 0];
-    red = [0.80 0.20 0.15]; green = [0.10 0.50 0.25]; blue = [0.10 0.30 0.80]; purple = [0.55 0.10 0.55];
-    hue = @(a) hsv2rgb([mod(a(:) / 180 + 0.5, 1), ones(numel(a), 2)]);
-    rs = RandStream('mt19937ar', 'Seed', 5);
-    % one sample's shell: optic-axis glyphs at random positions through the whole sleeve segment (all depths)
-    n1 = null(u); nG = 150; s_ = (rand(rs, nG, 1) - 0.5) * sL; rr_ = rV + 0.03 + (rS - rV - 0.03) * sqrt(rand(rs, nG, 1));
-    tt_ = 2 * pi * rand(rs, nG, 1); Pg = s_ * u + rr_ .* (cos(tt_) * n1(:, 1)' + sin(tt_) * n1(:, 2)');
-    ag = oa + 14 * randn(rs, nG, 1); Dg = [cosd(ag) sind(ag) zeros(nG, 1)] * 0.05; Cg = hue(ag);
-    f = figure('Color', 'w', 'Position', [30 30 1800 820]);
-    tl = tiledlayout(f, 1, 3, 'TileSpacing', 'compact', 'Padding', 'compact');
-
-    % (a) theta, side-on; sin(theta) below
-    ta = tiledlayout(tl, 3, 1, 'TileSpacing', 'compact'); ta.Layout.Tile = 1;
-    ax = nexttile(ta, [2 1]); hold(ax, 'on');
-    patch(ax, [-1 1 1 -1], [-1 -1 1 1], zb * [1 1 1 1], [0.9 0.9 0.9], 'FaceAlpha', 0.45, 'EdgeColor', [0.7 0.7 0.7]);
-    A3 = {[1.1 0 0], [0 1.1 0], [0 0 1.25 - zb]}; L3 = {'x', 'y (toward gyrus)', 'z (through-plane)'};
-    for i = 1:3                                                     % frame on the en-face plane, below the sample
-        quiver3(ax, 0, 0, zb, A3{i}(1), A3{i}(2), A3{i}(3), 0, 'k', 'LineWidth', 1, 'MaxHeadSize', 0.2);
-        text(ax, 1.08 * A3{i}(1), 1.08 * A3{i}(2), zb + 1.03 * A3{i}(3) + 0.04, L3{i}, 'FontSize', fs - 1);
-    end
-    cyl(ax, [0 0 0], u, 1.8, rV, red, 0.22);
-    plot3(ax, [-0.9 0.9] * u(1), [-0.9 0.9] * u(2), [-0.9 0.9] * u(3), 'k-', 'LineWidth', 2.5);
-    plot3(ax, [-0.9 0.9] * u(1), [-0.9 0.9] * u(2), zb * [1 1], 'k--', 'LineWidth', 1.4);   % projection onto the plane
-    phi_arc(ax, zb, pu, 0.4, blue, fs);                             % phi: azimuth of the projection, from x
-    for sg = [-1 1]
-        plot3(ax, sg * 0.9 * u(1) * [1 1], sg * 0.9 * u(2) * [1 1], [sg * 0.9 * u(3) zb], ':', 'Color', [0.45 0.45 0.45]);
-    end
-    Aa = arc3([0 0 0], [0 0 1], u, 0.55, 50); plot3(ax, Aa(:, 1), Aa(:, 2), Aa(:, 3), '-', 'Color', blue, 'LineWidth', 2.5);
-    nP = cross([0 0 1], u); nP = nP / norm(nP); mid = Aa(25, :) / norm(Aa(25, :));
-    text(ax, 0.68 * mid(1), 0.68 * mid(2), 0.68 * mid(3), sprintf('\\theta = %d°', th), 'Color', blue, 'FontSize', fs + 2, ...
-        'FontWeight', 'bold');
-    axis(ax, 'equal'); axis(ax, 'off');
-    if dot(nP, [0 -1 0]) < 0, nP = -nP; end                       % look at the z-axis plane from the -y side
-    camA = nP + 0.45 * [0 0 1];                                     % (a) and (b) share this camera
-    set_cam(ax, camA, [0 0 1], [-1.2 -1.2 zb - 0.1; 1.3 1.3 1.35]);
-    title(ax, {'(a) Sample axis: \theta = angle from z', '0° = straight through the en-face plane, 90° = in it', ...
-        'dashed: the whole axis projected onto the en-face plane (grey); \phi: its azimuth from x'}, 'FontSize', fs);
-    ax = nexttile(ta); hold(ax, 'on'); box(ax, 'off');
-    patch(ax, [0 45 45 0], [0 0 1.05 1.05], [0.88 0.88 0.88], 'EdgeColor', 'none');
-    tq = 0:90; plot(ax, tq, sind(tq), 'k-', 'LineWidth', 1.8);
-    plot(ax, th, sind(th), 'o', 'MarkerFaceColor', blue, 'MarkerEdgeColor', 'k', 'MarkerSize', 7);
-    text(ax, th + 2, sind(th) - 0.08, sprintf('example (\\theta = %d°)', th), 'Color', blue, 'FontSize', fs - 2);
-    text(ax, 22.5, 0.9, {'\theta < 45°: projection short,', '\phi unreliable: excluded'}, 'HorizontalAlignment', 'center', ...
-        'FontSize', fs - 2);
-    xlabel(ax, '\theta (deg)'); ylabel(ax, {'en-face length', '(sin\theta)'}); xlim(ax, [0 90]); ylim(ax, [0 1.05]);
-    set(ax, 'XTick', 0:15:90);
-
-    % (b) the shell around one sample and its in-plane optic axis, same camera as (a); colour wheel below
-    tb = tiledlayout(tl, 4, 1, 'TileSpacing', 'compact'); tb.Layout.Tile = 2;
-    ax = nexttile(tb, [3 1]); hold(ax, 'on');
-    patch(ax, [-1 1 1 -1], [-1 -1 1 1], zb * [1 1 1 1], [0.9 0.9 0.9], 'FaceAlpha', 0.35, 'EdgeColor', [0.7 0.7 0.7]);
-    for i = 1:3
-        quiver3(ax, 0, 0, zb, A3{i}(1), A3{i}(2), A3{i}(3), 0, 'Color', [0.35 0.35 0.35], 'LineWidth', 1, 'MaxHeadSize', 0.2);
-        text(ax, 1.08 * A3{i}(1), 1.08 * A3{i}(2), zb + 1.03 * A3{i}(3) + 0.04, L3{i}, 'FontSize', fs - 1, 'Color', [0.35 0.35 0.35]);
-    end
-    tt = linspace(0, 2 * pi, 120)'; Fo = footprint(u, n1, sL, rS, tt); Fi = footprint(u, n1, sL, rV, tt);
-    patch(ax, Fo(:, 1), Fo(:, 2), zb * ones(size(Fo, 1), 1), [0.75 0.75 0.75], 'FaceAlpha', 0.5, 'EdgeColor', [0.5 0.5 0.5], ...
-        'LineStyle', '--');                                         % the shell projected onto the plane (all depths)
-    patch(ax, Fi(:, 1), Fi(:, 2), zb * ones(size(Fi, 1), 1), 1 - 0.35 * (1 - red), 'FaceAlpha', 0.6, 'EdgeColor', red);
-    plot3(ax, [-0.5 0.5] * sL * u(1), [-0.5 0.5] * sL * u(2), zb * [1 1], 'k--', 'LineWidth', 1.4);
-    phi_arc(ax, zb, pu, 0.4, blue, fs);
-    for sg = [-1 1]                                                 % drop lines from the sample's ends
-        plot3(ax, sg * 0.5 * sL * u(1) * [1 1], sg * 0.5 * sL * u(2) * [1 1], [sg * 0.5 * sL * u(3) zb], ':', 'Color', [0.45 0.45 0.45]);
-    end
-    cyl(ax, [0 0 0], u, 1.8, rV, red, 0.30);                       % the vessel
-    cyl(ax, [0 0 0], u, sL, rS, [0.55 0.55 0.55], 0.14);           % one sample's shell (sleeve segment)
-    plot3(ax, [-0.9 0.9] * u(1), [-0.9 0.9] * u(2), [-0.9 0.9] * u(3), 'k-', 'LineWidth', 2.5);
-    for i = 1:nG
-        plot3(ax, Pg(i, 1) + [-1 1] * Dg(i, 1), Pg(i, 2) + [-1 1] * Dg(i, 2), Pg(i, 3) * [1 1], '-', 'Color', Cg(i, :), 'LineWidth', 1.4);
-    end
-    axis(ax, 'equal'); axis(ax, 'off');
-    set_cam(ax, camA, [0 0 1], [-1.2 -1.2 zb - 0.1; 1.3 1.3 1.35]);
-    title(ax, {'(b) The shell of one sample, projected onto the en-face plane (grey)', ['shell: WM voxels \leq 100 \mum from the vessel ' ...
-        'whose nearest vessel voxel is in this sample, above the retardance floor'], ['optic axis: in-plane only ' ...
-        '(glyphs lie flat), measured at every depth of the shell; all depths are pooled in (c)']}, 'FontSize', fs);
-    wheel_key(nexttile(tb), fs, 'glyph colour: optic-axis direction');
-
-    % (c) en-face projection of the whole sample (all depths), gyrus up as in the stacks
-    tc = tiledlayout(tl, 4, 1, 'TileSpacing', 'compact'); tc.Layout.Tile = 3;
-    ax = nexttile(tc, [3 1]); hold(ax, 'on');
-    tt = linspace(0, 2 * pi, 120)';
-    foot = @(r) footprint(u, n1, sL, r, tt);                       % en-face outline of a cylinder segment
-    Fo = foot(rS); Fi = foot(rV);
-    patch(ax, [-1 1 1 -1], [-1 -1 1 1], [0.9 0.9 0.9], 'FaceAlpha', 0.45, 'EdgeColor', [0.7 0.7 0.7]);   % en-face plane
-    patch(ax, Fo(:, 1), Fo(:, 2), [0.78 0.78 0.78], 'FaceAlpha', 0.6, 'EdgeColor', [0.5 0.5 0.5], 'LineStyle', '--');
-    patch(ax, Fi(:, 1), Fi(:, 2), 1 - 0.35 * (1 - red), 'EdgeColor', red, 'LineWidth', 1.2, 'FaceAlpha', 0.6);
-    for i = 1:nG, plot(ax, Pg(i, 1) + [-1 1] * Dg(i, 1), Pg(i, 2) + [-1 1] * Dg(i, 2), '-', 'Color', Cg(i, :), 'LineWidth', 1.4); end
-    phiOa = mod(0.5 * atan2d(mean(sind(2 * ag)), mean(cosd(2 * ag))), 180); Roa = hypot(mean(sind(2 * ag)), mean(cosd(2 * ag)));
-    o = [cosd(phiOa) sind(phiOa) 0]; dph = axial_diff_deg(phiOa, ph);
-    Lo = 1.02; plot(ax, [-1 1] * Lo * o(1), [-1 1] * Lo * o(2), '-', 'Color', green, 'LineWidth', 3.5);
-    Ls = 0.5 * sL * sind(th);                                       % the sample axis projected: length ~ sin(theta)
-    rA = 0.94;                                                      % dphi arc outside the shell footprint
-    plot(ax, [-1 1] * rA * pu(1), [-1 1] * rA * pu(2), 'k:', 'LineWidth', 1.2);       % projection direction, extended
-    plot(ax, [-1 1] * Ls * pu(1), [-1 1] * Ls * pu(2), 'k-', 'LineWidth', 3.5);
-    Ac = arc3([0 0 0], pu, o, rA, 60);
-    plot(ax, Ac(:, 1), Ac(:, 2), '-', 'Color', 'w', 'LineWidth', 5);                  % white halo
-    plot(ax, Ac(:, 1), Ac(:, 2), '-', 'Color', purple, 'LineWidth', 2.5);
-    mid = Ac(30, 1:2) / norm(Ac(30, 1:2));
-    text(ax, 1.1 * rA * mid(1), 1.1 * rA * mid(2), sprintf('\\Delta\\phi = %.0f°', dph), 'Color', purple, 'FontSize', fs + 2, ...
-        'FontWeight', 'bold', 'HorizontalAlignment', 'left', 'VerticalAlignment', 'bottom');
-    text(ax, Lo * o(1), Lo * o(2) + 0.05, sprintf('\\phi_{oa} (R = %.2f)', Roa), 'Color', green, 'FontSize', fs, ...
-        'HorizontalAlignment', 'center', 'VerticalAlignment', 'bottom', 'FontWeight', 'bold');
-    text(ax, Ls * pu(1) + 0.04, Ls * pu(2) - 0.04, {'sample axis,', 'en-face projection'}, 'FontSize', fs - 2);
-    quiver(ax, -0.92, -0.9, 0.22, 0, 0, 'Color', [0.35 0.35 0.35], 'LineWidth', 1.2, 'MaxHeadSize', 0.6);
-    quiver(ax, -0.92, -0.9, 0, 0.22, 0, 'Color', [0.35 0.35 0.35], 'LineWidth', 1.2, 'MaxHeadSize', 0.6);
-    text(ax, -0.67, -0.9, 'x', 'FontSize', fs - 2); text(ax, -0.92, -0.63, 'y (gyrus)', 'FontSize', fs - 2, 'HorizontalAlignment', 'center');
-    axis(ax, 'equal'); axis(ax, 'off'); xlim(ax, [-1.2 1.35]); ylim(ax, [-1.1 1.3]);
-    title(ax, {'(c) The same sample projected en face (all depths; gyrus up, as the stacks)', ['grey: shell footprint; ' ...
-        'red: vessel; glyphs: every shell voxel''s optic axis'], ['green: \phi_{oa} = doubled-angle mean of all of them; ' ...
-        'black: sample axis projection; \Delta\phi folded to 0-90°']}, 'FontSize', fs);
-    wheel_key(nexttile(tc), fs, 'glyph colour: optic-axis direction');
-    title(tl, sprintf(['Measuring \\theta and \\Delta\\phi (schematic; frame: x horizontal, y toward the gyrus, z ' ...
-        'through-plane; example \\theta = %d°, \\Delta\\phi = %.0f°)'], th, dph), 'FontSize', fs + 2);
-    save_fig(f, G.outDir, 'FigM1_theta_dphi_methods');
-end
-
-function an_methods_tensor(G)
-    % FigM2 (main): (a) synthetic vessel, (b) tensor ellipsoids, (c) recovered axis.
-    % FigSM2 (supplementary): (a) tensor ellipsoids, (b) smoothed mask and gradient, (c) integration scale,
-    % (d) accuracy against the known tangent. Synthetic vessel: radius 50 um, 20 um voxels, curving x -> y -> z.
-    % Steps and settings as vessel_orientation_isosurface.m (vessels): mask -> Gaussian smoothing (sigma_D) ->
-    % gradient g -> J = G_sigmaI * (g g') per voxel at sigma_I = 40, 80, 160 um -> axis = eigenvector of the
-    % smallest eigenvalue, tube coherence c = (l2 - l1) / (l2 + l1); the scale with the largest c is kept;
-    % c < 0.5: no valid axis (grey).
-    D = mt_compute(G); fs = G.font;
-    f = figure('Color', 'w', 'Position', [30 30 1850 650]);
-    tl = tiledlayout(f, 1, 3, 'TileSpacing', 'compact', 'Padding', 'compact');
-    mt_mask(nexttile(tl), D, fs, '(a)');
-    mt_glyphs(nexttile(tl), D, fs, '(b)');
-    mt_axis(tl, 3, D, fs, '(c)');
-    title(tl, {'Structure-tensor axis of a vessel (synthetic example; settings as vessel\_orientation\_isosurface.m)', ...
-        'Gradient, choice of the integration scale and accuracy: FigSM2. EPVS: FigM3'}, 'FontSize', fs + 1);
-    save_fig(f, G.outDir, 'FigM2_structure_tensor_methods');
-
-    f = figure('Color', 'w', 'Position', [30 30 1350 1180]);
-    tl = tiledlayout(f, 2, 2, 'TileSpacing', 'compact', 'Padding', 'compact');
-    mt_glyphs(nexttile(tl), D, fs, '(a)');
-    mt_gradient(nexttile(tl), D, fs, '(b)');
-    mt_coherence(nexttile(tl), D, fs, '(c)');
-    mt_error(nexttile(tl), D, fs, '(d)');
-    title(tl, 'Structure-tensor axis of a vessel: details (synthetic example of FigM2)', 'FontSize', fs + 1);
-    save_fig(f, G.outDir, 'FigSM2_structure_tensor_details');
-end
-
-function D = mt_compute(G)
-    % synthetic vessel of FigM2 / FigSM2 and its structure tensor at three integration scales
-    vox = G.prm.vox; sD = 20; sI = [40 80 160]; minCoh = 0.5; rad = 2.5; n = [96 96 96];
-    Pc = [8 22 12; 38 16 13; 58 22 16; 62 44 20; 50 58 30; 56 70 50; 62 80 72; 60 84 88];   % control points
-                                                                    % (x y z, voxels): 3.3 mm, tightest bend ~200 um
-    np = size(Pc, 1); s = linspace(1, np, 4000);
-    C = [spline(1:np, Pc(:, 1)', s)', spline(1:np, Pc(:, 2)', s)', spline(1:np, Pc(:, 3)', s)'];
-    T = [gradient(C(:, 1)), gradient(C(:, 2)), gradient(C(:, 3))]; ds = vecnorm(T, 2, 2); T = T ./ ds;
-    kap = vecnorm([gradient(T(:, 1)), gradient(T(:, 2)), gradient(T(:, 3))], 2, 2) ./ ds / vox;   % 1/um
-    S = [0; cumsum(vecnorm(diff(C), 2, 2))] * vox;                                    % arc length (um)
-
-    % synthetic mask: voxels within rad of the centreline
-    li = sub2ind(n, round(C(:, 1)), round(C(:, 2)), round(C(:, 3)));
-    Lr = false(n); Lr(li) = true; ptOf = zeros(n, 'uint32'); ptOf(li) = 1:numel(li);
-    [Dd, I] = bwdist(Lr); M = Dd <= rad; clear Dd
-    vI = find(M); nv = numel(vI); rowOf = zeros(n, 'uint32'); rowOf(vI) = 1:nv;
-    Ttrue = T(ptOf(I(vI)), :); clear I
-
-    % structure tensor at three integration scales
-    Is = imgaussfilt3(single(M), sD / vox);
-    [g2, g1, g3] = gradient(Is); Gc = {g1, g2, g3};                % components along x (dim 1), y, z
-    pairs = [1 1; 1 2; 1 3; 2 2; 2 3; 3 3]; nq = numel(sI);
-    Jq = zeros(nv, 6, nq); tq = zeros(nv, 3, nq); cq = zeros(nv, nq);
-    for q = 1:nq
-        for p = 1:6
-            Jp = imgaussfilt3(Gc{pairs(p, 1)} .* Gc{pairs(p, 2)}, sI(q) / vox); Jq(:, p, q) = Jp(vI);
-        end
-        [tq(:, :, q), cq(:, q)] = eig_small(Jq(:, :, q));
-    end
-    [coh, qb] = max(cq, [], 2);
-    t = zeros(nv, 3); for q = 1:nq, m = qb == q; t(m, :) = tq(m, :, q); end
-
-    % display surface (as the isosurface script: Gaussian sigma 1 voxel, level 0.5), vertex -> nearest voxel
-    [Fs, Vum, vr] = mt_surface(M, rowOf, vox);
-    kk = unique(round(linspace(1, numel(S), 160))); cr = double(rowOf(li(kk))); kk = kk(cr > 0); cr = cr(cr > 0);
-
-    D = struct('vox', vox, 'sD', sD, 'sI', sI, 'nq', nq, 'minCoh', minCoh, 'rad', rad, 'n', n, 'C', C, 'T', T, ...
-        'S', S, 'Rc', 1 ./ max(kap, eps), 'bendUm', 400, 'li', li, 'M', M, 'nv', nv, 'rowOf', rowOf, 'Ttrue', Ttrue, ...
-        'Is', Is, 'g1', g1, 'g2', g2, 'Jq', Jq, 'tq', tq, 'cq', cq, 'qb', qb, 'coh', coh, 't', t, 'ok', coh >= minCoh, ...
-        'err', acosd(min(1, abs(sum(t .* Ttrue, 2)))), 'Fs', Fs, 'Vum', Vum, 'vr', vr, 'kk', kk, 'cr', cr, ...
-        'vw', [-38 24]);
-end
-
-function [t, c, lam] = eig_small(Jv)
-    % per row of [J11 J12 J13 J22 J23 J33]: eigenvector of the smallest eigenvalue, tube coherence
-    % c = (l2 - l1) / (l2 + l1), eigenvalues ascending; rows without gradient energy get c = 0
-    n = size(Jv, 1); t = nan(n, 3); c = zeros(n, 1); lam = zeros(n, 3);
-    for i = 1:n
-        J = [Jv(i, 1) Jv(i, 2) Jv(i, 3); Jv(i, 2) Jv(i, 4) Jv(i, 5); Jv(i, 3) Jv(i, 5) Jv(i, 6)];
-        [Ve, Le] = eig(J); [l, o] = sort(diag(Le), 'ascend');
-        t(i, :) = Ve(:, o(1))'; lam(i, :) = l'; c(i) = (l(2) - l(1)) / (l(2) + l(1) + eps);
-    end
-    e = sum(lam, 2); c(e < 1e-6 * max([e; eps])) = 0;
-end
-
-function [Fs, Vum, vr] = mt_surface(M, rowOf, vox)
-    % isosurface (Gaussian sigma 1 voxel, level 0.5) in um, [dim1 dim2 dim3]; vr = row of the nearest mask voxel
-    n = size(M); [~, Nm] = bwdist(M);
-    [Fs, Vq] = isosurface(imgaussfilt3(single(M), 1), 0.5); Vs = Vq(:, [2 1 3]); Fs = Fs(:, [1 3 2]);
-    sv = min(max(round(Vs), 1), n); vr = double(rowOf(Nm(sub2ind(n, sv(:, 1), sv(:, 2), sv(:, 3))))); vr = max(vr, 1);
-    Vum = Vs * vox;
-end
-
-function C = mt_rgb(tt, okk)
-    % RGB = |y|, |x|, |z| (as the isosurface renders); invalid -> grey
-    C = setrows(abs(tt(:, [2 1 3])) ./ max(vecnorm(tt, 2, 2), eps), ~okk, [0.55 0.55 0.55]);
-end
-
-function mt_mask(ax, D, fs, lbl)
-    hold(ax, 'on');
-    patch(ax, 'Faces', D.Fs, 'Vertices', D.Vum, 'FaceColor', [0.75 0.75 0.75], 'EdgeColor', 'none', 'FaceAlpha', 0.55, ...
-        'FaceLighting', 'gouraud');
-    Cum = D.C * D.vox; plot3(ax, Cum(:, 1), Cum(:, 2), Cum(:, 3), 'k-', 'LineWidth', 1.5);
-    frame3(ax, D.vw, D.n * D.vox, fs); camlight(ax, 'headlight');
-    title(ax, {[lbl ' Synthetic vessel mask'], sprintf('radius %g \\mum, %g \\mum voxels', D.rad * D.vox, D.vox), ...
-        'centreline (black) turns x \rightarrow y \rightarrow z; its tangent = true axis'}, 'FontSize', fs);
-end
-
-function mt_gradient(ax, D, fs, lbl)
-    % smoothed mask and gradient in the cross-section where the vessel runs along z
-    hold(ax, 'on'); vox = D.vox; n = D.n; C = D.C; T = D.T;
-    mid = round(numel(D.S) * 0.55):numel(D.S); [~, k0] = max(abs(T(mid, 3))); k0 = mid(k0);
-    z0 = round(C(k0, 3)); c0 = round(C(k0, 1:2)); w = 9; xr = max(1, c0(1) - w):min(n(1), c0(1) + w);
-    yr = max(1, c0(2) - w):min(n(2), c0(2) + w);
-    imagesc(ax, xr * vox, yr * vox, D.Is(xr, yr, z0)'); colormap(ax, gray); set(ax, 'YDir', 'normal'); axis(ax, 'image');
-    contour(ax, xr * vox, yr * vox, double(D.M(xr, yr, z0))', [0.5 0.5], 'r-', 'LineWidth', 1.2);
-    [xq, yq] = ndgrid(xr, yr); gx = D.g1(xr, yr, z0); gy = D.g2(xr, yr, z0); gm = hypot(gx, gy); keep = gm > 0.1 * max(gm(:));
-    quiver(ax, xq(keep) * vox, yq(keep) * vox, gx(keep), gy(keep), 1.2, 'Color', [0.1 0.6 0.95], 'LineWidth', 1);
-    plot(ax, C(k0, 1) * vox, C(k0, 2) * vox, 'kx', 'MarkerSize', 10, 'LineWidth', 2);
-    xlabel(ax, 'x (\mum)'); ylabel(ax, 'y (\mum)');
-    title(ax, {sprintf('%s Smoothed mask (\\sigma_D = %g \\mum) and gradient g', lbl, D.sD), sprintf(['cross-section at ' ...
-        'z = %d \\mum; red: mask edge'], z0 * vox), 'g points across the wall, never along the axis (\times)'}, 'FontSize', fs);
-end
-
-function mt_glyphs(ax, D, fs, lbl)
-    % tensor ellipsoids along the vessel: semi-axes along the eigenvectors, lengths proportional to the eigenvalues
-    hold(ax, 'on'); vox = D.vox;
-    patch(ax, 'Faces', D.Fs, 'Vertices', D.Vum, 'FaceColor', [0.8 0.8 0.8], 'EdgeColor', 'none', 'FaceAlpha', 0.18);
-    [xs, ys, zs] = sphere(24); U = [xs(:) ys(:) zs(:)]';
-    for k = round(linspace(0.06, 0.96, 9) * numel(D.S))
-        r = double(D.rowOf(D.li(k))); if r == 0, continue; end
-        J = reshape(D.Jq(r, [1 2 3 2 4 5 3 5 6], D.qb(r)), 3, 3); [Ve, Le] = eig(J); [l, o] = sort(diag(Le)); Ve = Ve(:, o);
-        a = 3.2 * D.rad * vox * (0.12 + 0.88 * l / max(l(3), eps));
-        Pe = Ve * diag(a) * U; c = D.C(k, :) * vox;
-        surf(ax, reshape(Pe(1, :), size(xs)) + c(1), reshape(Pe(2, :), size(xs)) + c(2), reshape(Pe(3, :), size(xs)) + c(3), ...
-            'FaceColor', mt_rgb(Ve(:, 1)', true), 'EdgeColor', 'none', 'FaceAlpha', 0.85, 'FaceLighting', 'gouraud');
-        e = 3 * D.rad * vox * Ve(:, 1)';
-        plot3(ax, c(1) + [-1 1] * e(1), c(2) + [-1 1] * e(2), c(3) + [-1 1] * e(3), 'k-', 'LineWidth', 2);
-    end
-    frame3(ax, D.vw, D.n * vox, fs); camlight(ax, 'headlight');
-    title(ax, {[lbl ' Tensor J = G_{\sigma_I} * (g g^T) as ellipsoids'], ['semi-axes \propto eigenvalues: flat discs, ' ...
-        '\lambda_1 << \lambda_2 \approx \lambda_3'], 'axis = eigenvector of \lambda_1 (black); colour: its direction'}, 'FontSize', fs);
-end
-
-function mt_coherence(ax, D, fs, lbl)
-    hold(ax, 'on'); box(ax, 'off'); cs = lines(D.nq); S = D.S; kk = D.kk; cr = D.cr;
-    bend_bands(ax, S, D.Rc, D.bendUm, [0 1.02]);
-    hd = gobjects(D.nq + 2, 1);
-    for q = 1:D.nq, hd(q) = plot(ax, S(kk), D.cq(cr, q), '-', 'Color', cs(q, :), 'LineWidth', 1.6); end
-    hd(D.nq + 1) = plot(ax, S(kk), D.coh(cr), 'k--', 'LineWidth', 1.4);
-    hd(D.nq + 2) = plot(ax, S(kk([1 end])), D.minCoh * [1 1], ':', 'Color', [0.4 0.4 0.4]);
-    ylabel(ax, 'tube coherence c = (\lambda_2 - \lambda_1) / (\lambda_2 + \lambda_1)'); ylim(ax, [0 1.02]);
-    xlim(ax, [0 S(end)]); xlabel(ax, 'distance along the centreline (\mum)');
-    legend(ax, hd, [arrayfun(@(x) sprintf('\\sigma_I = %g \\mum', x), D.sI, 'UniformOutput', false), {'kept (max c)', ...
-        'c = 0.5'}], 'Location', 'southwest', 'Box', 'off', 'FontSize', fs - 2);
-    title(ax, {[lbl ' Integration scale, chosen per voxel'], sprintf(['centreline voxels; grey: bends (radius of ' ...
-        'curvature < %d \\mum)'], D.bendUm), 'large \sigma_I averages across bends; the largest c is kept'}, 'FontSize', fs);
-end
-
-function mt_axis(tl, tileIdx, D, fs, lbl)
-    % recovered axis on the surface, with the RGB key beside it
-    te = tiledlayout(tl, 1, 4, 'TileSpacing', 'none', 'Padding', 'none'); te.Layout.Tile = tileIdx;
-    ax = nexttile(te, [1 3]); hold(ax, 'on');
-    patch(ax, 'Faces', D.Fs, 'Vertices', D.Vum, 'FaceVertexCData', mt_rgb(D.t(D.vr, :), D.ok(D.vr)), 'FaceColor', 'interp', ...
-        'EdgeColor', 'none', 'FaceLighting', 'gouraud', 'AmbientStrength', 0.5, 'DiffuseStrength', 0.6);
-    frame3(ax, D.vw, D.n * D.vox, fs); camlight(ax, 'headlight');
-    title(ax, {[lbl ' Recovered axis at every voxel'], 'RGB = |y|, |x|, |z| (as the isosurface renders)', ...
-        sprintf('grey: c < %g', D.minCoh)}, 'FontSize', fs);
-    rgb_key(nexttile(te), D.vw, fs);
-end
-
-function rgb_key(ax, vw, fs)
-    [x, y, z] = sphere(60); surf(ax, x, y, z, cat(3, abs(y), abs(x), abs(z)), 'EdgeColor', 'none'); hold(ax, 'on');
-    E = 1.45 * eye(3); Lb = {'x (G)', 'y, gyrus (R)', 'z (B)'}; HA = {'left', 'left', 'center'}; VA = {'top', 'bottom', 'bottom'};
-    for i = 1:3
-        plot3(ax, [0 E(i, 1)], [0 E(i, 2)], [0 E(i, 3)], 'k-');
-        text(ax, 1.08 * E(i, 1), 1.08 * E(i, 2), 1.08 * E(i, 3), Lb{i}, 'FontSize', fs - 2, ...
-            'HorizontalAlignment', HA{i}, 'VerticalAlignment', VA{i});
-    end
-    axis(ax, 'equal'); axis(ax, 'off'); xlim(ax, [-1.9 1.9]); ylim(ax, [-1.9 1.9]); zlim(ax, [-1.9 1.9]);
-    view(ax, vw); camlight(ax, 'headlight'); lighting(ax, 'gouraud');
-    title(ax, 'colour key', 'FontSize', fs - 1, 'FontWeight', 'normal');
-end
-
-function mt_error(ax, D, fs, lbl)
-    hold(ax, 'on'); box(ax, 'off'); cs = lines(D.nq); S = D.S; kk = D.kk; cr = D.cr; err = D.err;
-    yMax = max(10, ceil(prctile(err(cr), 98) / 5) * 5); bend_bands(ax, S, D.Rc, D.bendUm, [0 yMax]);
-    hf = gobjects(D.nq + 1, 1); hf(1) = plot(ax, S(kk), err(cr), 'k-', 'LineWidth', 1.6);
-    for q = 1:D.nq
-        hf(q + 1) = plot(ax, S(kk), acosd(min(1, abs(sum(D.tq(cr, :, q) .* D.Ttrue(cr, :), 2)))), ':', ...
-            'Color', cs(q, :), 'LineWidth', 1.2);
-    end
-    ylabel(ax, 'angle to the true tangent (deg)'); xlabel(ax, 'distance along the centreline (\mum)');
-    xlim(ax, [0 S(end)]); ylim(ax, [0 yMax]);
-    legend(ax, hf, [{'kept scale'}, arrayfun(@(x) sprintf('\\sigma_I = %g \\mum only', x), D.sI, 'UniformOutput', false)], ...
-        'Location', 'northwest', 'Box', 'off', 'FontSize', fs - 2);
-    title(ax, {[lbl ' Accuracy against the known tangent'], sprintf(['all %d voxels: median %.1f°, 95th pct %.1f°; ' ...
-        '%.0f%% with c \\geq %g'], D.nv, median(err), prctile(err, 95), 100 * mean(D.ok), D.minCoh), ['centreline voxels; grey: ' ...
-        'bends; error peaks at the cut ends']}, 'FontSize', fs);
-end
-
-function an_methods_epvs(G)
-    % FigM3: the EPVS axis. The EPVS annotation is a filled tube (vessel lumen + enlarged space) with an irregular
-    % wall. Synthetic EPVS: radius 60 -> 120 um along the path, a one-sided bulge (+140 um) and wall irregularity
-    % (EPVS_ROUGHNESS, smooth random field), around a 25 um vessel; same curve shape as FigM2, scaled up.
-    % Compared: (1) vessel settings: voxelwise tensor at sigma_I = 40, 80, 160 um, largest coherence kept;
-    % (2) centreline: skeleton of the mask, local radius r = distance to the wall at each skeleton voxel,
-    % J = G_{alpha r} * (g g') evaluated there (sigma_I quantised to 20 um, at least 40 um), and every EPVS voxel
-    % takes the axis of its nearest skeleton voxel, so each cross-section shares one axis.
-    vox = G.prm.vox; fs = G.font; sD = 20; sI = [40 80 160]; minCoh = 0.5; alpha = G.epvsAlpha; rough = G.epvsRough;
-    rVes = 25; n = [112 112 112]; sigStep = 20; vw = [-38 24];
-    Pc = [12 26 14; 46 20 16; 70 28 22; 78 52 28; 66 70 40; 72 84 62; 78 94 84; 76 98 100];
-    np = size(Pc, 1); s = linspace(1, np, 5000);
-    C = [spline(1:np, Pc(:, 1)', s)', spline(1:np, Pc(:, 2)', s)', spline(1:np, Pc(:, 3)', s)'];
-    T = [gradient(C(:, 1)), gradient(C(:, 2)), gradient(C(:, 3))]; T = T ./ vecnorm(T, 2, 2);
-    S = [0; cumsum(vecnorm(diff(C), 2, 2))] * vox; u = S / S(end);
-    bulge = 70 * exp(-((u - 0.45) / 0.08) .^ 2);
-
-    % mask: radius around the nearest centreline point, bulge on one side, irregular wall
-    li = sub2ind(n, round(C(:, 1)), round(C(:, 2)), round(C(:, 3)));
-    Lr = false(n); Lr(li) = true; ptOf = zeros(n, 'uint32'); ptOf(li) = 1:numel(li);
-    [Dc, Ic] = bwdist(Lr); p = double(ptOf(Ic)); clear Ic
-    N1 = cross(T, repmat([0 0 1], size(T, 1), 1), 2); badN = vecnorm(N1, 2, 2) < 0.2;
-    N1(badN, :) = cross(T(badN, :), repmat([1 0 0], nnz(badN), 1), 2); N1 = N1 ./ vecnorm(N1, 2, 2); N2 = cross(T, N1, 2);
-    [X1, X2, X3] = ndgrid(1:n(1), 1:n(2), 1:n(3));
-    O1 = X1(:) - C(p(:), 1); O2 = X2(:) - C(p(:), 2); O3 = X3(:) - C(p(:), 3); clear X1 X2 X3
-    ang = reshape(atan2(O1 .* N2(p(:), 1) + O2 .* N2(p(:), 2) + O3 .* N2(p(:), 3), ...
-        O1 .* N1(p(:), 1) + O2 .* N1(p(:), 2) + O3 .* N1(p(:), 3)), n); clear O1 O2 O3
-    R = 60 + 60 * u(p) + 2 * bulge(p) .* max(cos(ang), 0) .^ 2; clear ang
-    rs = RandStream('mt19937ar', 'Seed', 3);
-    Z = imgaussfilt3(randn(rs, n), 3); Z = Z / std(Z(:)); R = R .* (1 + rough * Z); clear Z
-    Dum = double(Dc) * vox; clear Dc
-    M = imfill(Dum <= R, 'holes'); CCm = bwconncomp(M, 26); [~, big] = max(cellfun(@numel, CCm.PixelIdxList));
-    M = false(n); M(CCm.PixelIdxList{big}) = true; clear R CCm
-    Vm = M & Dum <= rVes;                                           % the vessel inside (display only)
-    vI = find(M); nv = numel(vI); rowOf = zeros(n, 'uint32'); rowOf(vI) = 1:nv;
-    Ttrue = T(p(vI), :); Sv = S(p(vI));
-
-    % (1) vessel settings, voxelwise
-    Is = imgaussfilt3(single(M), sD / vox); [g2, g1, g3] = gradient(Is); Gc = {g1, g2, g3}; clear Is g1 g2 g3
-    pairs = [1 1; 1 2; 1 3; 2 2; 2 3; 3 3]; GG = cell(1, 6);
-    for k = 1:6, GG{k} = Gc{pairs(k, 1)} .* Gc{pairs(k, 2)}; end; clear Gc
-    cV = -inf(nv, 1); tV = nan(nv, 3);
-    for q = 1:numel(sI)
-        Jv = zeros(nv, 6);
-        for k = 1:6, Jp = imgaussfilt3(GG{k}, sI(q) / vox); Jv(:, k) = Jp(vI); end
-        [tq, cq] = eig_small(Jv); m = cq > cV; tV(m, :) = tq(m, :); cV(m) = cq(m);
-    end
-    okV = cV >= minCoh; errV = acosd(min(1, abs(sum(tV .* Ttrue, 2))));
-
-    % (2) centreline: skeleton, sigma_I = alpha x local radius, nearest skeleton voxel
-    Din = bwdist(~M); sk = bwskel(M, 'MinBranchLength', 5); ks = find(sk); nk = numel(ks);
-    rK = double(Din(ks)) * vox; sq = max(sigStep, round(max(sI(1), alpha * rK) / sigStep) * sigStep);
-    Jk = zeros(nk, 6);
-    for sv = unique(sq)'
-        m = sq == sv;
-        for k = 1:6, Jp = imgaussfilt3(GG{k}, sv / vox); Jk(m, k) = Jp(ks(m)); end
-    end
-    clear GG Jp
-    [tK, cK] = eig_small(Jk);
-    [~, Isk] = bwdist(sk); kOf = zeros(n, 'uint32'); kOf(ks) = 1:nk; kv = double(kOf(Isk(vI))); clear Isk
-    tC = tK(kv, :); okC = cK(kv) >= minCoh; errC = acosd(min(1, abs(sum(tC .* Ttrue, 2))));
-    [k1, k2, k3] = ind2sub(n, ks); sK = S(p(ks));
-
-    [Fs, Vum, vr] = mt_surface(M, rowOf, vox);
-    [Fv, Vv] = isosurface(imgaussfilt3(single(Vm), 1), 0.5); Vv = Vv(:, [2 1 3]) * vox; Fv = Fv(:, [1 3 2]);
-    f = figure('Color', 'w', 'Position', [30 30 1850 1150]);
-    tl = tiledlayout(f, 2, 3, 'TileSpacing', 'compact', 'Padding', 'compact');
-
-    % (a) synthetic EPVS
-    ax = nexttile(tl); hold(ax, 'on');
-    patch(ax, 'Faces', Fs, 'Vertices', Vum, 'FaceColor', [0.55 0.70 0.90], 'EdgeColor', 'none', 'FaceAlpha', 0.35, ...
-        'FaceLighting', 'gouraud');
-    patch(ax, 'Faces', Fv, 'Vertices', Vv, 'FaceColor', [0.80 0.20 0.15], 'EdgeColor', 'none', 'FaceLighting', 'gouraud');
-    plot3(ax, C(:, 1) * vox, C(:, 2) * vox, C(:, 3) * vox, 'k-', 'LineWidth', 1.2);
-    frame3(ax, vw, n * vox, fs); camlight(ax, 'headlight');
-    title(ax, {'(a) Synthetic EPVS (blue) around a vessel (red)', sprintf(['filled tube as the annotation (lumen + ' ...
-        'enlarged space); radius 60-120 \\mum, one-sided bulge, irregular wall (SD %.0f%%)'], 100 * rough), ...
-        'black: true centreline; its tangent = true axis'}, 'FontSize', fs);
-
-    % (b) cross-section at the bulge: per-voxel error of the vessel settings
-    ax = nexttile(tl); hold(ax, 'on');
-    [~, k0] = max(bulge); t0 = T(k0, :); Nb = null(t0); c0 = C(k0, :); w = 11;
-    [aa, bb] = ndgrid(-w:0.5:w); P = c0 + aa(:) * Nb(:, 1)' + bb(:) * Nb(:, 2)';
-    smp = @(V) reshape(interp3(V, P(:, 2), P(:, 1), P(:, 3), 'nearest', NaN), size(aa));
-    Ev = nan(n); Ev(vI) = errV; Ov = zeros(n); Ov(vI) = double(okV);
-    Es = smp(Ev); Os = smp(Ov); Ms = smp(double(M)); Vs_ = smp(double(Vm));
-    xa = aa(:, 1) * vox; ya = bb(1, :) * vox;
-    imagesc(ax, xa, ya, Es', 'AlphaData', double(isfinite(Es') & Os' > 0)); set(ax, 'YDir', 'normal', 'Color', 'w');
-    colormap(ax, parula); caxis(ax, [0 45]); cb = colorbar(ax); cb.Label.String = 'axis error (deg), vessel settings';
-    image(ax, xa, ya, repmat(reshape([0.6 0.6 0.6], 1, 1, 3), numel(ya), numel(xa)), 'AlphaData', 0.9 * double(Ms' > 0 & Os' == 0));
-    contour(ax, xa, ya, Ms', [0.5 0.5], 'k-', 'LineWidth', 1.2);
-    contour(ax, xa, ya, Vs_', [0.5 0.5], 'r-', 'LineWidth', 1);
-    axis(ax, 'image'); xlabel(ax, '\mum'); ylabel(ax, '\mum');
-    inSec = abs(Sv - S(k0)) <= vox;
-    title(ax, {sprintf('(b) Cross-section at the bulge, perpendicular to the true axis'), sprintf(['vessel settings: ' ...
-        'median error %.0f° (grey: c < %g, %.0f%% of the section)'], median(errV(inSec & okV)), minCoh, ...
-        100 * mean(~okV(inSec))), sprintf('centreline: one axis for the whole section, error %.0f°', median(errC(inSec)))}, ...
-        'FontSize', fs);
-
-    % (c) centreline tensors
-    ax = nexttile(tl); hold(ax, 'on');
-    patch(ax, 'Faces', Fs, 'Vertices', Vum, 'FaceColor', [0.8 0.8 0.8], 'EdgeColor', 'none', 'FaceAlpha', 0.15);
-    plot3(ax, k1 * vox, k2 * vox, k3 * vox, '.', 'Color', [0.3 0.3 0.3], 'MarkerSize', 4);
-    [xs, ys, zs] = sphere(24); U = [xs(:) ys(:) zs(:)]';
-    [~, ord] = sort(sK); pick = ord(unique(round(linspace(0.06, 0.96, 9) * nk)));
-    for i = pick(:)'
-        J = reshape(Jk(i, [1 2 3 2 4 5 3 5 6]), 3, 3); [Ve, Le] = eig(J); [l, o] = sort(diag(Le)); Ve = Ve(:, o);
-        a = 1.1 * rK(i) * (0.12 + 0.88 * l / max(l(3), eps)); Pe = Ve * diag(a) * U; c = [k1(i) k2(i) k3(i)] * vox;
-        surf(ax, reshape(Pe(1, :), size(xs)) + c(1), reshape(Pe(2, :), size(xs)) + c(2), reshape(Pe(3, :), size(xs)) + c(3), ...
-            'FaceColor', mt_rgb(Ve(:, 1)', cK(i) >= minCoh), 'EdgeColor', 'none', 'FaceAlpha', 0.85, 'FaceLighting', 'gouraud');
-        e = 1.3 * rK(i) * Ve(:, 1)';
-        plot3(ax, c(1) + [-1 1] * e(1), c(2) + [-1 1] * e(2), c(3) + [-1 1] * e(3), 'k-', 'LineWidth', 2);
-    end
-    frame3(ax, vw, n * vox, fs); camlight(ax, 'headlight');
-    title(ax, {'(c) Centreline tensor: one per skeleton voxel (dots)', sprintf(['\\sigma_I = %g \\times local radius ' ...
-        '(distance to the wall), so the window spans the whole cross-section'], alpha), ...
-        'ellipsoid size \propto local radius; black: axis'}, 'FontSize', fs);
-
-    % (d) vessel settings on the surface; (e) centreline axis on the surface
-    ax = nexttile(tl); hold(ax, 'on');
-    patch(ax, 'Faces', Fs, 'Vertices', Vum, 'FaceVertexCData', mt_rgb(tV(vr, :), okV(vr)), 'FaceColor', 'interp', ...
-        'EdgeColor', 'none', 'FaceLighting', 'gouraud', 'AmbientStrength', 0.5, 'DiffuseStrength', 0.6);
-    frame3(ax, vw, n * vox, fs); camlight(ax, 'headlight');
-    title(ax, {'(d) Vessel settings: axis at every voxel', sprintf(['\\sigma_I = %s \\mum, largest c kept; ' ...
-        'grey: c < %g'], strjoin(arrayfun(@num2str, sI, 'UniformOutput', false), ', '), minCoh), ...
-        'RGB = |y|, |x|, |z|'}, 'FontSize', fs);
-    te = tiledlayout(tl, 1, 4, 'TileSpacing', 'none', 'Padding', 'none'); te.Layout.Tile = 5;
-    ax = nexttile(te, [1 3]); hold(ax, 'on');
-    patch(ax, 'Faces', Fs, 'Vertices', Vum, 'FaceVertexCData', mt_rgb(tC(vr, :), okC(vr)), 'FaceColor', 'interp', ...
-        'EdgeColor', 'none', 'FaceLighting', 'gouraud', 'AmbientStrength', 0.5, 'DiffuseStrength', 0.6);
-    frame3(ax, vw, n * vox, fs); camlight(ax, 'headlight');
-    title(ax, {'(e) Centreline: each voxel takes the axis', 'of its nearest skeleton voxel', ...
-        sprintf('grey: c < %g at that skeleton voxel', minCoh)}, 'FontSize', fs);
-    rgb_key(nexttile(te), vw, fs);
-
-    % (f) accuracy along the path, and the local radius
-    ax = nexttile(tl); hold(ax, 'on'); box(ax, 'off');
-    eb = 0:50:ceil(S(end) / 50) * 50; bc = (eb(1:end-1) + eb(2:end)) / 2; bi = discretize(Sv, eb);
-    mV = accumarray(bi(okV), errV(okV), [numel(bc) 1], @median, NaN);
-    mC = accumarray(bi(okC), errC(okC), [numel(bc) 1], @median, NaN);
-    yyaxis(ax, 'left');
-    h1 = plot(ax, bc, mV, '-', 'Color', [0.85 0.45 0.10], 'LineWidth', 1.6);
-    h2 = plot(ax, bc, mC, '-', 'Color', [0.10 0.35 0.75], 'LineWidth', 1.6);
-    ylabel(ax, 'median angle to the true tangent (deg)'); ylim(ax, [0 max(15, ceil(max([mV; mC]) / 5) * 5)]);
-    ax.YAxis(1).Color = 'k';
-    yyaxis(ax, 'right');
-    h3 = plot(ax, sK, rK, '.', 'Color', [0.55 0.55 0.55], 'MarkerSize', 6);
-    ylabel(ax, 'local radius at the skeleton (\mum)'); ax.YAxis(2).Color = [0.45 0.45 0.45];
-    xlim(ax, [0 S(end)]); xlabel(ax, 'distance along the centreline (\mum)');
-    legend(ax, [h1 h2 h3], {'vessel settings', 'centreline', 'local radius'}, 'Location', 'northwest', 'Box', 'off', ...
-        'FontSize', fs - 2);
-    title(ax, {'(f) Accuracy against the known tangent (50 \mum bins, valid voxels)', ...
-        sprintf('vessel settings: median %.1f°, 95th pct %.1f°, %.0f%% with c \\geq %g', median(errV(okV)), ...
-        prctile(errV(okV), 95), 100 * mean(okV), minCoh), sprintf('centreline: median %.1f°, 95th pct %.1f°, %.0f%% with c \\geq %g', ...
-        median(errC(okC)), prctile(errC(okC), 95), 100 * mean(okC), minCoh)}, 'FontSize', fs);
-
-    title(tl, {'Axis of an EPVS (synthetic example)', sprintf(['Vessel settings vs the centreline tensor ' ...
-        '(\\sigma_I = %g \\times local radius; set EPVS\\_SIGMA\\_ALPHA to the value of vessel\\_orientation\\_isosurface.m)'], alpha)}, ...
-        'FontSize', fs + 1);
-    save_fig(f, G.outDir, 'FigM3_epvs_axis_methods');
-    writetable(table(nv, mean(okV), median(errV(okV)), prctile(errV(okV), 95), mean(okC), median(errC(okC)), ...
-        prctile(errC(okC), 95), alpha, rough, 'VariableNames', {'n_voxels','valid_vessel_settings', ...
-        'median_err_vessel_settings','p95_err_vessel_settings','valid_centreline','median_err_centreline', ...
-        'p95_err_centreline','alpha','roughness'}), fullfile(G.outDir, 'FigM3_epvs_axis_methods.csv'));
-end
-
-function bend_bands(ax, S, Rc, thr, yl)
-    % grey bands where the radius of curvature is below thr (um)
-    b = Rc(:)' < thr; d = diff([false b false]); i0 = find(d == 1); i1 = find(d == -1) - 1;
-    for j = 1:numel(i0)
-        patch(ax, S([i0(j) i1(j) i1(j) i0(j)]), yl([1 1 2 2]), [0.9 0.9 0.9], 'EdgeColor', 'none', ...
-            'HandleVisibility', 'off');
-    end
-end
-
-function A = setrows(A, m, v)
-    A(m, :) = repmat(v, nnz(m), 1);
-end
-
-function frame3(ax, vw, ext, fs)
-    % equal axes in um with x / y (toward gyrus) / z labels, oblique view
-    axis(ax, 'equal'); grid(ax, 'on'); box(ax, 'off'); view(ax, vw);
-    xlim(ax, [0 ext(1)]); ylim(ax, [0 ext(2)]); zlim(ax, [0 ext(3)]);
-    xlabel(ax, 'x (\mum)'); ylabel(ax, 'y, toward gyrus (\mum)'); zlabel(ax, 'z, through-plane (\mum)');
-    set(ax, 'FontSize', fs - 2);
-end
-
 function W = width_cut(T, G)
     % one diameter cut-off for all control volumes (vessel samples with a valid axis): two-component Gaussian
     % mixture on log10 diameter if it beats one component by widthMinDBIC (BIC); cut where the two components are
@@ -3923,16 +3046,10 @@ function write_readme(G, A, ran, testMode, nPieces)
         'diameters; trees_*.csv, trunk_branch_summary.csv. ODF stacks (15) show trunks / branches.\n'], ...
         string(getfield_or(p, 'treeSegField', '')), getfield_or(p, 'treeSpurUm', NaN), G.trunkMinLen, tmd, ...
         100 * G.tbPure, 100 * (1 - G.tbPure));
-    fprintf(fid, ['\nFigQC1 (QC_PIECES %s): per piece, isosurface coloured by the voxel structure-tensor direction ' ...
-        '(RGB = |vertical|, |horizontal|, |through-plane| in the upright display frame, as vessel_orientation_isosurface.m); ' ...
-        'sample axes with the dashed outline at the shown view and the shell optic axis on the shared colour wheel ' ...
-        '(one glyph per %g um cube); translucent sample sleeves with glyphs coloured by cos 2 dphi to their sample. ' ...
-        'Camera: down through the section, gyrus at the top, tilted %g deg. FigM1: schematic of theta (with sin(theta), ' ...
-        'the en-face length, and the 45 deg cut-off), the shell optic axis and dphi in an en-face cross-section. ' ...
-        'FigM2 (+ FigSM2 details): vessel structure-tensor axis on a synthetic curved vessel. FigM3: EPVS axis, vessel ' ...
-        'settings vs the centreline tensor (sigma_I = EPVS_SIGMA_ALPHA x local radius) on a synthetic irregular EPVS. ' ...
-        'QC_ONLY = %d.\n'], ...
-        mat2str(getfield_or(p, 'qcPieces', [])), G.qcGlyphUm, G.qcTilt, G.qcOnly);
+    fprintf(fid, ['\nFigQC1_data_example_pieces (1): automatic example pieces of QC_VOLUME (straight = highest ' ...
+        'whole-piece coherence, curved = lowest, branched = skeleton branch points), voxels shaded by sample, sample ' ...
+        'axes in black. FigQC2: one en-face section with sample axes and the optic axis around each sample. ' ...
+        'Methods figures (FigM1-3, FigSM2) and the synthetic sampling example (FigQC1) come from methods_figures.m.\n']);
     if testMode
         fprintf(fid, ['\nTEST MODE: %d random pieces per class and volume; every vessel / EPVS still masks tissue and ' ...
             'claims its shell. Not for reporting.\n'], nPieces);
